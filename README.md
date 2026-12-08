@@ -38,7 +38,7 @@ Alt+A（可自定义） → 拖拽框选 → 标注 → Enter 复制 / Ctrl+Ente
 `snapflow_x.y.z-1_all.deb`：
 
 ```bash
-sudo apt install ./snapflow_0.1.8-1_all.deb   # 自动处理依赖
+sudo apt install ./snapflow_0.1.9-1_all.deb   # 自动处理依赖
 ```
 
 安装后 `snapflow` 命令可用，应用菜单中也能找到 Snapflow 图标。
@@ -105,6 +105,9 @@ gsettings set org.gnome.settings-daemon.plugins.media-keys.custom-keybinding:/or
 KDE：系统设置 → 快捷键 → 自定义快捷键。
 
 **X11** 用内置守护即可：`snapflow daemon --hotkey "Alt+A"`。
+守护优先用 XRecord 观察设备事件，不占用被动 grab，所以哪怕当前
+有菜单/弹窗打开了键盘 grab（例如按菜单键弹出右键菜单），Alt+A
+依然能唤起截图；XRecord 不可用时才退回 XGrabKey。
 
 ## Wayland 支持
 

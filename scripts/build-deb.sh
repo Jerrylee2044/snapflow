@@ -82,7 +82,7 @@ Section: graphics
 Priority: optional
 Architecture: all
 Maintainer: jerrylee <jerrylee@localhost>
-Depends: python3, python3-pyqt6, python3-dbus-next, wl-clipboard | xclip
+Depends: python3, python3-pyqt6, python3-dbus-next, libxtst6, wl-clipboard | xclip
 Recommends: grim
 Description: 截图与标注工具（X11 优先，Wayland 经 XDG Portal / grim 兜底）
  微信式单层交互：拖拽框选后在选区旁直接标注（矩形/箭头/文字/马赛克），
