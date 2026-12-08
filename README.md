@@ -38,7 +38,7 @@ Alt+A（可自定义） → 拖拽框选 → 标注 → Enter 复制 / Ctrl+Ente
 `snapflow_x.y.z-1_all.deb`：
 
 ```bash
-sudo apt install ./snapflow_0.1.7-1_all.deb   # 自动处理依赖
+sudo apt install ./snapflow_0.1.8-1_all.deb   # 自动处理依赖
 ```
 
 安装后 `snapflow` 命令可用，应用菜单中也能找到 Snapflow 图标。

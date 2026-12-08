@@ -41,15 +41,30 @@ gnome = "gnome" in os.environ.get("XDG_CURRENT_DESKTOP", "").lower()
 check("GNOME 下 portal 优先", not gnome or names[0] == "xdg-portal")
 check("GNOME 下跳过 grim", not gnome or "wayland-grim" not in names)
 shot = None
+used_backend = None
 for backend in backends:
     if backend.name == "xdg-portal":
         continue  # 真实 Portal 调用可能弹授权框，留到本机交互验证
     try:
         shot = backend.capture_fullscreen()
+        used_backend = backend.name
         print("captured with", backend.name)
         break
     except CaptureError as exc:
         print(f"{backend.name} 失败（预期内降级）: {exc}")
+if used_backend == "x11-mss":
+    check("mss 出图不透明（alpha=255）", shot.pixelColor(5, 5).alpha() == 255)
+
+# 1a. mss 的 alpha 修正：部分 X 服务器返回 alpha=0 的像素
+from snapflow.backends.x11_mss import MssX11Backend
+
+transparent = QImage(8, 8, QImage.Format.Format_ARGB32)
+transparent.fill(QColor(0, 0, 0, 0))
+transparent.setPixelColor(1, 1, QColor(10, 20, 30, 0))
+opaque = MssX11Backend._opaque(transparent)
+check("mss 透明图转不透明",
+      opaque.pixelColor(1, 1).alpha() == 255
+      and opaque.pixelColor(1, 1).name() == "#0a141e")
 if shot is None:
     # Wayland 下 mss 的黑图守卫会拒绝出图，UI 测试改用合成图
     print("真实后端不可用，UI 测试改用合成图")

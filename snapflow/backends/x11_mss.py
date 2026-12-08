@@ -23,12 +23,22 @@ class MssX11Backend(ScreenBackend):
         except Exception as exc:  # noqa: BLE001 - mss 抛出的异常类型不固定
             raise CaptureError(f"mss 截图失败：{exc}") from exc
 
-        # mss 返回 BGRA；构造零拷贝视图后转为 ARGB32 副本
+        # mss 返回 BGRA；构造零拷贝视图后转成不透明副本
         view = QImage(raw.bgra, raw.width, raw.height, raw.width * 4,
                       QImage.Format.Format_ARGB32)
-        image = view.copy()
+        image = self._opaque(view)
         self._reject_xwayland_black(image)
         return image
+
+    @staticmethod
+    def _opaque(image: QImage) -> QImage:
+        """转成不透明 RGB32。
+
+        部分 X 服务器（如 Cinnamon 的 muffin）在 XGetImage 返回的像素里
+        把 alpha 置 0，直接当 ARGB32 用会导致整图透明：覆盖层、剪贴板
+        里的截图看起来都是纯黑。RGB32 会丢弃 alpha 并补成 255。
+        """
+        return image.convertToFormat(QImage.Format.Format_RGB32)
 
     @staticmethod
     def _reject_xwayland_black(image: QImage) -> None:

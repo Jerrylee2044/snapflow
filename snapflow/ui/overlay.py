@@ -275,7 +275,8 @@ class CaptureOverlay(QWidget):
                      max(1, round(self.height() * dpr)))
         scaled = QImage(size, QImage.Format.Format_ARGB32_Premultiplied)
         scaled.setDevicePixelRatio(dpr)
-        scaled.fill(Qt.GlobalColor.transparent)
+        # 用黑色打底：窗口声明了 WA_OpaquePaintEvent，缓存必须完全不透明
+        scaled.fill(Qt.GlobalColor.black)
         painter = QPainter(scaled)
         painter.setRenderHint(QPainter.RenderHint.SmoothPixmapTransform, True)
         painter.drawImage(QRectF(0, 0, self.width(), self.height()), self._image)
