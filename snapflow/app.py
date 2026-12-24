@@ -22,7 +22,10 @@ from .plugins import PluginRegistry
 from .recording import (
     DEFAULT_RECORD_DIR, Recorder, RecordError, fit_output_size,
 )
-from .ui import CaptureOverlay, RecordingControl, RecordingFrame
+from .ui import (
+    CaptureOverlay, RecordingAnnotationBar, RecordingAnnotationLayer,
+    RecordingControl, RecordingFrame,
+)
 
 log = logging.getLogger(__name__)
 
@@ -115,6 +118,8 @@ class SnapflowApp(QObject):
         self._recorder: Recorder | None = None
         self._recording_control: RecordingControl | None = None
         self._recording_frame: RecordingFrame | None = None
+        self._annotation_layer: RecordingAnnotationLayer | None = None
+        self._annotation_bar: RecordingAnnotationBar | None = None
         self._recording_timer: QTimer | None = None
         atexit.register(self._restore_pending_animations)
         atexit.register(self._discard_recording)
@@ -261,6 +266,12 @@ class SnapflowApp(QObject):
         frame = RecordingFrame(global_rect)
         self._recording_frame = frame
         frame.show()
+
+        layer = RecordingAnnotationLayer(global_rect, screen)
+        layer.tool_requested.connect(self._set_annotation_tool)
+        self._annotation_layer = layer
+        layer.show()
+
         out = recorder.output_size
         control = RecordingControl(
             started_at=time.monotonic(),
@@ -272,11 +283,61 @@ class SnapflowApp(QObject):
         self._recording_control = control
         control.show()
 
+        bar = RecordingAnnotationBar()
+        bar.tool_requested.connect(self._set_annotation_tool)
+        bar.color_changed.connect(self._set_annotation_color)
+        bar.undo_requested.connect(self._undo_annotation)
+        bar.clear_requested.connect(self._clear_annotations)
+        bar.place_near(global_rect, screen, avoid=control.geometry())
+        self._annotation_bar = bar
+        bar.show()
+        self._raise_recording_bars()
+
         timer = QTimer(self)
         timer.setInterval(300)
         timer.timeout.connect(self._poll_recording)
         timer.start()
         self._recording_timer = timer
+
+    def _set_annotation_tool(self, tool: str) -> None:
+        layer = self._annotation_layer
+        if layer is None:
+            return
+        layer.set_tool(tool)
+        bar = self._annotation_bar
+        if bar is not None:
+            bar.set_active_tool(tool)
+        if tool != "pointer":
+            layer.raise_()
+            layer.activateWindow()
+            layer.setFocus()
+        self._raise_recording_bars()
+
+    def _set_annotation_color(self, hexcolor: str) -> None:
+        if self._annotation_layer is not None:
+            self._annotation_layer.set_color(hexcolor)
+
+    def _undo_annotation(self) -> None:
+        if self._annotation_layer is not None:
+            self._annotation_layer.undo()
+
+    def _clear_annotations(self) -> None:
+        if self._annotation_layer is not None:
+            self._annotation_layer.clear()
+
+    def _raise_recording_bars(self) -> None:
+        if self._recording_control is not None:
+            self._recording_control.raise_()
+        if self._annotation_bar is not None:
+            self._annotation_bar.raise_()
+
+    def _close_recording_annotations(self) -> None:
+        bar, self._annotation_bar = self._annotation_bar, None
+        layer, self._annotation_layer = self._annotation_layer, None
+        if bar is not None:
+            bar.close()
+        if layer is not None:
+            layer.close()
 
     def _toggle_recording_pause(self) -> None:
         recorder = self._recorder
@@ -323,6 +384,7 @@ class SnapflowApp(QObject):
             return
         self._stop_recording_timer()
         self._close_recording_control()
+        self._close_recording_annotations()
         self._close_recording_frame()
         recorder, self._recorder = self._recorder, None
         self._recording_active = False
@@ -345,6 +407,7 @@ class SnapflowApp(QObject):
         log.warning("录屏失败：%s", error)
         self._stop_recording_timer()
         self._close_recording_control()
+        self._close_recording_annotations()
         self._close_recording_frame()
         recorder, self._recorder = self._recorder, None
         self._recording_active = False
@@ -354,6 +417,7 @@ class SnapflowApp(QObject):
         self._reset()
 
     def _discard_recording(self) -> None:
+        self._close_recording_annotations()
         self._close_recording_frame()
         recorder, self._recorder = self._recorder, None
         if recorder is not None:

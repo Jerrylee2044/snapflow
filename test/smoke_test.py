@@ -506,6 +506,91 @@ check("录屏边界框点击穿透",
           Qt.WidgetAttribute.WA_TransparentForMouseEvents))
 frame.close()
 
+# 2f-3. 录屏实时标注：工具条、矩形/箭头/文字/马赛克、撤销/清空、鼠标穿透
+from snapflow.ui import (
+    RecordingAnnotationBar, RecordingAnnotationLayer, RecordingControl,
+)
+
+layer = RecordingAnnotationLayer(QRect(0, 0, 400, 300))
+layer.resize(400, 300)
+layer.show()
+app.processEvents()
+check("录屏标注默认鼠标穿透",
+      layer.tool == "pointer"
+      and bool(layer.windowFlags()
+               & Qt.WindowType.WindowTransparentForInput))
+
+anno_bar = RecordingAnnotationBar()
+bar_tools, bar_colors, bar_undo, bar_clear = [], [], [], []
+anno_bar.tool_requested.connect(bar_tools.append)
+anno_bar.color_changed.connect(bar_colors.append)
+anno_bar.undo_requested.connect(lambda: bar_undo.append(1))
+anno_bar.clear_requested.connect(lambda: bar_clear.append(1))
+check("录屏标注栏包含鼠标与四类工具",
+      set(anno_bar._tool_buttons) == {
+          "pointer", "rect", "arrow", "text", "mosaic"})
+anno_bar._tool_buttons["rect"].click()
+check("录屏标注栏点击矩形",
+      bar_tools == ["rect"]
+      and anno_bar._tool_buttons["rect"].property("active") == "true")
+anno_bar._color_buttons[1].click()
+check("录屏标注栏选择颜色", bar_colors == ["#ffcc00"])
+anno_bar._undo_btn.click()
+anno_bar._clear_btn.click()
+check("录屏标注栏撤销/清空信号",
+      len(bar_undo) == 1 and len(bar_clear) == 1)
+
+layer.set_color("#ffcc00")
+layer.set_tool("rect")
+app.processEvents()
+check("选择工具后接收鼠标事件",
+      not bool(layer.windowFlags()
+               & Qt.WindowType.WindowTransparentForInput))
+QTest.mousePress(layer, Qt.MouseButton.LeftButton, pos=QPoint(40, 40))
+QTest.mouseMove(layer, QPoint(160, 120))
+QTest.mouseRelease(layer, Qt.MouseButton.LeftButton, pos=QPoint(160, 120))
+check("录屏标注层矩形入列",
+      len(layer.annotations) == 1
+      and isinstance(layer.annotations[0], RectAnnotation))
+
+layer.set_tool("arrow")
+QTest.mousePress(layer, Qt.MouseButton.LeftButton, pos=QPoint(50, 150))
+QTest.mouseMove(layer, QPoint(180, 220))
+QTest.mouseRelease(layer, Qt.MouseButton.LeftButton, pos=QPoint(180, 220))
+check("录屏标注层箭头入列",
+      len(layer.annotations) == 2
+      and isinstance(layer.annotations[1], ArrowAnnotation))
+
+layer.set_tool("text")
+layer._start_text_edit(QPointF(120, 80))
+layer._text_edit.setText("live")
+layer._commit_text_edit()
+check("录屏标注层文字入列",
+      len(layer.annotations) == 3
+      and isinstance(layer.annotations[2], TextAnnotation)
+      and layer.annotations[2].text == "live")
+
+layer.set_tool("mosaic")
+QTest.mousePress(layer, Qt.MouseButton.LeftButton, pos=QPoint(220, 120))
+QTest.mouseMove(layer, QPoint(340, 220))
+QTest.mouseRelease(layer, Qt.MouseButton.LeftButton, pos=QPoint(340, 220))
+check("录屏标注层马赛克入列",
+      len(layer.annotations) == 4
+      and hasattr(layer.annotations[3], "image")
+      and not layer.annotations[3].image.isNull())
+
+layer.undo()
+check("录屏标注层撤销", len(layer.annotations) == 3)
+layer.set_tool("pointer")
+app.processEvents()
+check("切回鼠标恢复点击穿透",
+      bool(layer.windowFlags()
+           & Qt.WindowType.WindowTransparentForInput))
+layer.clear()
+check("录屏标注层清空", len(layer.annotations) == 0)
+layer.close()
+anno_bar.close()
+
 # 2g. 录屏悬浮控制条：计时 / 分辨率 / 暂停 / 停止
 from snapflow.ui import RecordingControl
 
