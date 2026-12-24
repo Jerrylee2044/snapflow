@@ -13,8 +13,9 @@ from PyQt6.QtWidgets import (
 
 class RecordingControl(QWidget):
     stop_requested = pyqtSignal()
+    pause_requested = pyqtSignal()
 
-    def __init__(self, started_at: float | None = None) -> None:
+    def __init__(self, started_at: float | None = None, info: str = "") -> None:
         super().__init__(
             None,
             Qt.WindowType.FramelessWindowHint
@@ -26,6 +27,9 @@ class RecordingControl(QWidget):
         self.setWindowTitle("Snapflow 录屏")
         self._started = started_at if started_at is not None else time.monotonic()
         self._stopped = False
+        self._paused = False
+        self._paused_at: float | None = None
+        self._paused_total = 0.0
 
         outer = QVBoxLayout(self)
         outer.setContentsMargins(0, 0, 0, 0)
@@ -36,10 +40,13 @@ class RecordingControl(QWidget):
             "  border: 1px solid rgba(255,255,255,45); border-radius: 8px; }"
             "QLabel { color: #ddd; font-size: 12px; background: transparent; }"
             "QLabel#recordTime { color: white; font-size: 13px; font-weight: 600; }"
-            "QPushButton { color: white; background: #ff3b30; border: none;"
-            "  border-radius: 4px; padding: 4px 12px; font-size: 12px; }"
-            "QPushButton:hover { background: #ff5a4f; }"
-            "QPushButton:disabled { background: #7a3b36; color: #ccc; }")
+            "QLabel#recordInfo { color: #bbb; font-size: 11px; }"
+            "QPushButton { color: white; background: #454545; border: none;"
+            "  border-radius: 4px; padding: 4px 10px; font-size: 12px; }"
+            "QPushButton:hover { background: #5a5a5a; }"
+            "QPushButton#stopBtn { background: #ff3b30; }"
+            "QPushButton#stopBtn:hover { background: #ff5a4f; }"
+            "QPushButton:disabled { background: #555; color: #aaa; }")
         outer.addWidget(bar)
 
         layout = QHBoxLayout(bar)
@@ -58,7 +65,20 @@ class RecordingControl(QWidget):
         self._time_label.setObjectName("recordTime")
         layout.addWidget(self._time_label)
 
+        self._info_label = QLabel(info)
+        self._info_label.setObjectName("recordInfo")
+        if info:
+            layout.addWidget(self._info_label)
+
+        self._pause_btn = QPushButton("暂停")
+        self._pause_btn.setFocusPolicy(Qt.FocusPolicy.NoFocus)
+        self._pause_btn.setCursor(Qt.CursorShape.PointingHandCursor)
+        self._pause_btn.setToolTip("暂停 / 继续录制 (Space)")
+        self._pause_btn.clicked.connect(self._request_pause)
+        layout.addWidget(self._pause_btn)
+
         self._stop_btn = QPushButton("停止")
+        self._stop_btn.setObjectName("stopBtn")
         self._stop_btn.setFocusPolicy(Qt.FocusPolicy.NoFocus)
         self._stop_btn.setCursor(Qt.CursorShape.PointingHandCursor)
         self._stop_btn.setToolTip("停止并保存 (Esc)")
@@ -76,7 +96,11 @@ class RecordingControl(QWidget):
             f"background: {color}; border-radius: 5px;")
 
     def elapsed(self) -> float:
-        return max(0.0, time.monotonic() - self._started)
+        now = time.monotonic()
+        paused = self._paused_total
+        if self._paused and self._paused_at is not None:
+            paused += now - self._paused_at
+        return max(0.0, now - self._started - paused)
 
     @staticmethod
     def format_time(seconds: float) -> str:
@@ -90,7 +114,32 @@ class RecordingControl(QWidget):
     def _tick(self) -> None:
         elapsed = self.elapsed()
         self._time_label.setText(self.format_time(elapsed))
-        self._set_dot(int(elapsed * 2) % 2 == 0)
+        if self._paused:
+            self._dot.setStyleSheet(
+                "background: #888; border-radius: 5px;")
+        else:
+            self._set_dot(int(elapsed * 2) % 2 == 0)
+
+    def set_paused(self, paused: bool) -> None:
+        if paused == self._paused:
+            return
+        now = time.monotonic()
+        if paused:
+            self._paused = True
+            self._paused_at = now
+        else:
+            if self._paused_at is not None:
+                self._paused_total += now - self._paused_at
+            self._paused_at = None
+            self._paused = False
+        self._pause_btn.setText("继续" if paused else "暂停")
+        self._state_label.setText("已暂停" if paused else "录制中")
+        self._tick()
+
+    def _request_pause(self) -> None:
+        if self._stopped:
+            return
+        self.pause_requested.emit()
 
     def _request_stop(self) -> None:
         if self._stopped:
@@ -104,6 +153,9 @@ class RecordingControl(QWidget):
     def keyPressEvent(self, event) -> None:
         if event.key() == Qt.Key.Key_Escape:
             self._request_stop()
+            return
+        if event.key() == Qt.Key.Key_Space:
+            self._request_pause()
             return
         super().keyPressEvent(event)
 

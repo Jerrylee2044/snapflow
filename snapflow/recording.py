@@ -28,16 +28,40 @@ DEFAULT_FPS = 15
 DEFAULT_RECORD_DIR = Path.home() / "Videos" / "录屏"
 RECORD_BITRATE = "6000000"
 
+RESOLUTION_PRESETS = (
+    ("原始", None),
+    ("1080p", (1920, 1080)),
+    ("720p", (1280, 720)),
+    ("480p", (854, 480)),
+)
+_PRESET_MAP = dict(RESOLUTION_PRESETS)
+
 
 class RecordError(RuntimeError):
     pass
 
 
+def _even_size(width: int, height: int) -> QSize:
+    return QSize(max(2, (width // 2) * 2), max(2, (height // 2) * 2))
+
+
 def _rect_even(rect: QRect) -> QRect:
     """录屏尺寸取偶数（VP8 / yuv420p 要求），至少保留 2×2。"""
-    w = max(2, (rect.width() // 2) * 2)
-    h = max(2, (rect.height() // 2) * 2)
-    return QRect(rect.x(), rect.y(), w, h)
+    size = _even_size(rect.width(), rect.height())
+    return QRect(rect.x(), rect.y(), size.width(), size.height())
+
+
+def fit_output_size(source: QSize, resolution_label: str) -> QSize:
+    """按预设把源选区尺寸缩放到目标分辨率（只缩小、不放大，保持比例）。"""
+    src = _even_size(source.width(), source.height())
+    preset = _PRESET_MAP.get(resolution_label)
+    if preset is None:
+        return src
+    max_w, max_h = preset
+    scale = min(1.0, max_w / src.width(), max_h / src.height())
+    out_w = max(2, int(src.width() * scale) // 2 * 2)
+    out_h = max(2, int(src.height() * scale) // 2 * 2)
+    return QSize(out_w, out_h)
 
 
 def next_output_path(directory: Path) -> Path:
@@ -254,8 +278,8 @@ class _Encoder:
                 pass
 
 
-def _gst_command(width: int, height: int, fps: int, path: Path,
-                 pix_fmt: str) -> list[str]:
+def _gst_command(width: int, height: int, out_width: int, out_height: int,
+                 fps: int, path: Path, pix_fmt: str) -> list[str]:
     # 用 rawvideoparse 而不是 fdsrc 直接给 caps：前者会给每帧写入正确的
     # 时间戳/时长，否则 WebM 缺少 Duration 与帧率，播放器当成直播流。
     return [
@@ -265,6 +289,8 @@ def _gst_command(width: int, height: int, fps: int, path: Path,
         f"width={width}", f"height={height}",
         f"format={pix_fmt.lower()}", f"framerate={fps}/1", "!",
         "videoconvert", "!",
+        "videoscale", "!",
+        f"video/x-raw,width={out_width},height={out_height}", "!",
         "vp8enc", "deadline=1", "cpu-used=8",
         f"target-bitrate={RECORD_BITRATE}", "!",
         "webmmux", "!",
@@ -272,26 +298,30 @@ def _gst_command(width: int, height: int, fps: int, path: Path,
     ]
 
 
-def _ffmpeg_command(width: int, height: int, fps: int, path: Path,
-                    pix_fmt: str) -> list[str]:
+def _ffmpeg_command(width: int, height: int, out_width: int, out_height: int,
+                    fps: int, path: Path, pix_fmt: str) -> list[str]:
     return [
         "ffmpeg", "-hide_banner", "-loglevel", "error", "-y",
         "-f", "rawvideo", "-pix_fmt", pix_fmt,
         "-s", f"{width}x{height}", "-r", str(fps), "-i", "-",
-        "-an", "-c:v", "libvpx", "-b:v", RECORD_BITRATE,
+        "-an", "-vf", f"scale={out_width}:{out_height}",
+        "-c:v", "libvpx", "-b:v", RECORD_BITRATE,
         "-deadline", "realtime", "-cpu-used", "8",
         "-pix_fmt", "yuv420p", str(path),
     ]
 
 
-def create_encoder(width: int, height: int, fps: int, path: Path,
+def create_encoder(width: int, height: int, out_width: int, out_height: int,
+                   fps: int, path: Path,
                    pixel_format: str, ffmpeg_pix_fmt: str) -> _Encoder:
     if shutil.which("gst-launch-1.0"):
         return _Encoder(
-            _gst_command(width, height, fps, path, pixel_format), path)
+            _gst_command(width, height, out_width, out_height, fps, path,
+                         pixel_format), path)
     if shutil.which("ffmpeg"):
         return _Encoder(
-            _ffmpeg_command(width, height, fps, path, ffmpeg_pix_fmt), path)
+            _ffmpeg_command(width, height, out_width, out_height, fps, path,
+                            ffmpeg_pix_fmt), path)
     raise RecordError(
         "未找到录屏编码器：请安装 gstreamer1.0-tools（推荐）或 ffmpeg")
 
@@ -304,10 +334,17 @@ class Recorder:
 
     def __init__(self, rect: QRect, fps: int = DEFAULT_FPS,
                  output_dir: Path | None = None,
+                 output_size: QSize | None = None,
                  grabber=None, backends: list | None = None) -> None:
         if rect.width() < 2 or rect.height() < 2:
             raise RecordError("选区太小，无法录屏")
         self.rect = _rect_even(rect)
+        self.source_size = QSize(self.rect.width(), self.rect.height())
+        if output_size is None:
+            self.output_size = QSize(self.source_size)
+        else:
+            self.output_size = _even_size(
+                output_size.width(), output_size.height())
         self.fps = max(1, int(fps))
         self.output_dir = Path(output_dir) if output_dir else DEFAULT_RECORD_DIR
         self.output: Path | None = None
@@ -316,9 +353,14 @@ class Recorder:
         self._encoder: _Encoder | None = None
         self._thread: threading.Thread | None = None
         self._stop_evt = threading.Event()
+        self._state_lock = threading.Lock()
         self._error: str | None = None
         self._frame_count = 0
         self._started_at: float | None = None
+        self._active_start = 0.0
+        self._paused = False
+        self._paused_at: float | None = None
+        self._paused_total = 0.0
         self._finished = False
 
     @property
@@ -335,11 +377,39 @@ class Recorder:
     def elapsed(self) -> float:
         if self._started_at is None:
             return 0.0
-        return max(0.0, time.monotonic() - self._started_at)
+        with self._state_lock:
+            now = time.monotonic()
+            paused = self._paused_total
+            if self._paused and self._paused_at is not None:
+                paused += now - self._paused_at
+            return max(0.0, now - self._started_at - paused)
 
     @property
     def frame_count(self) -> int:
         return self._frame_count
+
+    @property
+    def is_paused(self) -> bool:
+        with self._state_lock:
+            return self._paused
+
+    def pause(self) -> None:
+        with self._state_lock:
+            if self._finished or self._thread is None or self._paused:
+                return
+            self._paused = True
+            self._paused_at = time.monotonic()
+
+    def resume(self) -> None:
+        with self._state_lock:
+            if not self._paused:
+                return
+            now = time.monotonic()
+            duration = now - (self._paused_at or now)
+            self._paused_total += duration
+            self._active_start += duration
+            self._paused = False
+            self._paused_at = None
 
     def start(self) -> None:
         if self._thread is not None:
@@ -351,7 +421,9 @@ class Recorder:
         except OSError as exc:
             raise RecordError(f"无法创建录屏目录：{exc}") from exc
         self._encoder = create_encoder(
-            self.rect.width(), self.rect.height(), self.fps, self.output,
+            self.source_size.width(), self.source_size.height(),
+            self.output_size.width(), self.output_size.height(),
+            self.fps, self.output,
             self._grabber.pixel_format, self._grabber.ffmpeg_pix_fmt)
         try:
             self._encoder.start()
@@ -359,11 +431,13 @@ class Recorder:
             self.output.unlink(missing_ok=True)
             raise RecordError(f"启动编码器失败：{exc}") from exc
         self._started_at = time.monotonic()
+        self._active_start = self._started_at
         self._thread = threading.Thread(
             target=self._loop, daemon=True, name="snapflow-recorder")
         self._thread.start()
-        log.info("开始录屏：%s (%dx%d, %d fps)", self.output,
-                 self.rect.width(), self.rect.height(), self.fps)
+        log.info("开始录屏：%s (%dx%d -> %dx%d, %d fps)", self.output,
+                 self.source_size.width(), self.source_size.height(),
+                 self.output_size.width(), self.output_size.height(), self.fps)
 
     def _set_error(self, message: str) -> None:
         if self._error is None:
@@ -373,23 +447,37 @@ class Recorder:
     def _loop(self) -> None:
         assert self._grabber is not None and self._encoder is not None
         period = 1.0 / self.fps
-        start = self._started_at or time.monotonic()
         next_idx = 0
         max_fill = max(1, self.fps)   # 卡顿时最多补 1 秒重复帧以保持时长
         while not self._stop_evt.is_set():
-            target = start + next_idx * period
+            if self._paused:
+                if self._stop_evt.wait(0.05):
+                    break
+                continue
+            with self._state_lock:
+                active_start = self._active_start
+                paused = self._paused
+            if paused:
+                continue
+            target = active_start + next_idx * period
             delay = target - time.monotonic()
-            if delay > 0 and self._stop_evt.wait(delay):
-                break
+            if delay > 0:
+                if self._stop_evt.wait(delay):
+                    break
+                continue
             if self._stop_evt.is_set():
                 break
+            if self._paused:
+                continue
             try:
                 frame = self._grabber.grab()
             except Exception as exc:  # noqa: BLE001
                 self._set_error(f"抓取画面失败：{exc}")
                 break
             now = time.monotonic()
-            due = max(next_idx + 1, int((now - start) * self.fps) + 1)
+            with self._state_lock:
+                elapsed_active = now - self._active_start
+            due = max(next_idx + 1, int(elapsed_active * self.fps) + 1)
             count = min(due - next_idx, max_fill)
             try:
                 for _ in range(count):

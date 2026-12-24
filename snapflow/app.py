@@ -19,7 +19,9 @@ from .backends import candidate_backends
 from .backends.base import CaptureCancelled, CaptureError, ScreenBackend
 from . import config
 from .plugins import PluginRegistry
-from .recording import Recorder, RecordError
+from .recording import (
+    DEFAULT_RECORD_DIR, Recorder, RecordError, fit_output_size,
+)
 from .ui import CaptureOverlay, RecordingControl, RecordingFrame
 
 log = logging.getLogger(__name__)
@@ -159,16 +161,19 @@ class SnapflowApp(QObject):
         virtual = QGuiApplication.primaryScreen().virtualGeometry()
         self._virtual_geometry = virtual
         self._shot_size = shot.size()
+        record_dir = self._resolved_record_dir()
         self._overlays = []
         for screen in QGuiApplication.screens():
             image = crop_to_screen(shot, screen.geometry(), virtual)
-            overlay = CaptureOverlay(image, self.plugins, screen=screen)
+            overlay = CaptureOverlay(
+                image, self.plugins, screen=screen, record_dir=record_dir)
             overlay.claimed.connect(
                 lambda ov=overlay: self._claim_overlay(ov))
             overlay.finished.connect(self._end_session)
             overlay.cancelled.connect(self._end_session)
             overlay.record_requested.connect(
-                lambda rect, ov=overlay: self._start_recording(ov, rect))
+                lambda rect, directory, resolution, ov=overlay:
+                self._start_recording(ov, rect, directory, resolution))
             overlay.destroyed.connect(
                 lambda _obj=None, ov=overlay: self._overlay_destroyed(ov))
             self._overlays.append(overlay)
@@ -207,8 +212,15 @@ class SnapflowApp(QObject):
 
     # ---- 录屏 ----
 
-    def _start_recording(self, overlay: CaptureOverlay,
-                         selection: QRect) -> None:
+    def _resolved_record_dir(self) -> Path:
+        raw_dir = str(self._config.get("record_dir") or "").strip()
+        if raw_dir:
+            return Path(os.path.expanduser(raw_dir))
+        return DEFAULT_RECORD_DIR
+
+    def _start_recording(self, overlay: CaptureOverlay, selection: QRect,
+                         record_dir: str = "",
+                         resolution_label: str = "原始") -> None:
         if self._recording_active:
             return
         screen = overlay.screen()
@@ -218,17 +230,25 @@ class SnapflowApp(QObject):
         global_rect = QRect(
             screen_geo.x() + selection.x(), screen_geo.y() + selection.y(),
             selection.width(), selection.height())
-        log.info("开始录屏：选区 %s -> 像素 %s", global_rect, pixel_rect)
+        log.info("开始录屏：选区 %s -> 像素 %s，分辨率 %s，目录 %s",
+                 global_rect, pixel_rect, resolution_label, record_dir)
         self._recording_active = True
         self._end_session(keep_busy=True)
 
         fps = int(self._config.get("record_fps", 15))
-        raw_dir = str(self._config.get("record_dir") or "").strip()
-        output_dir = Path(os.path.expanduser(raw_dir)) if raw_dir else None
+        current_dir = self._resolved_record_dir()
+        raw_dir = str(record_dir or "").strip()
+        output_dir = (Path(os.path.expanduser(raw_dir)) if raw_dir
+                      else current_dir)
+        if output_dir != current_dir:
+            self._config["record_dir"] = str(output_dir)
+            config.save(self._config)
+        output_size = fit_output_size(
+            QSize(pixel_rect.width(), pixel_rect.height()), resolution_label)
         try:
             recorder = Recorder(
                 pixel_rect, fps=fps, output_dir=output_dir,
-                backends=list(self._backends))
+                output_size=output_size, backends=list(self._backends))
             recorder.start()
         except RecordError as exc:
             log.warning("无法开始录屏：%s", exc)
@@ -241,9 +261,14 @@ class SnapflowApp(QObject):
         frame = RecordingFrame(global_rect)
         self._recording_frame = frame
         frame.show()
-        control = RecordingControl(started_at=time.monotonic())
+        out = recorder.output_size
+        control = RecordingControl(
+            started_at=time.monotonic(),
+            info=f"{out.width()}×{out.height()}")
+        control.setToolTip(f"保存目录：{output_dir}")
         control.place_near(global_rect, screen)
         control.stop_requested.connect(self._stop_recording)
+        control.pause_requested.connect(self._toggle_recording_pause)
         self._recording_control = control
         control.show()
 
@@ -252,6 +277,22 @@ class SnapflowApp(QObject):
         timer.timeout.connect(self._poll_recording)
         timer.start()
         self._recording_timer = timer
+
+    def _toggle_recording_pause(self) -> None:
+        recorder = self._recorder
+        if recorder is None:
+            return
+        control = self._recording_control
+        if recorder.is_paused:
+            recorder.resume()
+            if control is not None:
+                control.set_paused(False)
+            log.info("继续录屏")
+        else:
+            recorder.pause()
+            if control is not None:
+                control.set_paused(True)
+            log.info("暂停录屏")
 
     def _poll_recording(self) -> None:
         recorder = self._recorder

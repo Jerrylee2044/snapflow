@@ -21,7 +21,8 @@ from PyQt6.QtGui import (
     QColor, QGuiApplication, QImage, QPainter, QPen, QPixmap,
 )
 from PyQt6.QtWidgets import (
-    QFrame, QHBoxLayout, QLabel, QLineEdit, QPushButton, QWidget,
+    QComboBox, QFileDialog, QFrame, QHBoxLayout, QLabel, QLineEdit,
+    QPushButton, QWidget,
 )
 
 from ..annotations import (
@@ -30,6 +31,7 @@ from ..annotations import (
 )
 from ..clipboard import copy_image
 from ..plugins import PluginRegistry
+from ..recording import DEFAULT_RECORD_DIR, RESOLUTION_PRESETS, fit_output_size
 
 log = logging.getLogger(__name__)
 
@@ -74,10 +76,11 @@ class CaptureOverlay(QWidget):
     finished = pyqtSignal()
     cancelled = pyqtSignal()
     claimed = pyqtSignal()   # 用户在本覆盖层开始操作（用于关闭其它屏幕的覆盖层）
-    record_requested = pyqtSignal(QRect)  # 选区（覆盖层逻辑坐标）
+    # 选区（覆盖层逻辑坐标）、保存目录、分辨率预设
+    record_requested = pyqtSignal(QRect, str, str)
 
     def __init__(self, screenshot: QImage, plugins: PluginRegistry,
-                 screen=None) -> None:
+                 screen=None, record_dir=None) -> None:
         super().__init__(
             None,
             Qt.WindowType.FramelessWindowHint
@@ -110,8 +113,11 @@ class CaptureOverlay(QWidget):
         self._origin = QPointF()
         self._dragging = False
         self._selection = QRectF()     # 控件（逻辑）坐标
-        self._choosing_mode = False    # True = 选区已定，等待选择截屏/录屏
-        self._editing = False          # True = 选区已定，进入标注模式
+        self.mode = "screenshot"       # 默认截屏
+        self._editing = False          # 截屏模式：选区已定，进入标注
+        self._record_setup = False     # 录屏模式：选区已定，等待开始
+        self._record_dir = (Path(record_dir) if record_dir
+                            else DEFAULT_RECORD_DIR)
 
         # ---- 标注状态（均为图像像素坐标） ----
         self.annotations: list[Annotation] = []
@@ -136,6 +142,8 @@ class CaptureOverlay(QWidget):
         self._toolbar.hide()
         self._mode_menu = self._build_mode_menu()
         self._mode_menu.hide()
+        self._record_bar = self._build_record_bar()
+        self._record_bar.hide()
 
     # ================= 工具条 =================
 
@@ -217,31 +225,164 @@ class CaptureOverlay(QWidget):
             "  border: none; padding: 6px 16px; font-size: 13px;"
             "  border-radius: 4px; }"
             "QPushButton:hover { background: rgba(255,255,255,45); }"
-            "QPushButton[active=\"true\"] { background: #0a84ff; }"
-            "QPushButton#modeRecord { background: #ff3b30; }"
+            "QPushButton#modeScreenshot[active=\"true\"] { background: #0a84ff; }"
+            "QPushButton#modeRecord { background: rgba(255,59,48,110); }"
+            "QPushButton#modeRecord[active=\"true\"] { background: #ff3b30; }"
             "QPushButton#modeRecord:hover { background: #ff5a4f; }")
         layout = QHBoxLayout(bar)
         layout.setContentsMargins(8, 5, 8, 5)
         layout.setSpacing(4)
 
         self._mode_screenshot_btn = QPushButton("截屏")
-        self._mode_screenshot_btn.setProperty("active", "false")
+        self._mode_screenshot_btn.setObjectName("modeScreenshot")
+        self._mode_screenshot_btn.setProperty("active", "true")
         self._mode_screenshot_btn.setFocusPolicy(Qt.FocusPolicy.NoFocus)
         self._mode_screenshot_btn.setCursor(Qt.CursorShape.PointingHandCursor)
-        self._mode_screenshot_btn.setToolTip("进入标注并复制/保存 (Enter)")
+        self._mode_screenshot_btn.setToolTip("截屏：框选后标注 (默认)")
         self._mode_screenshot_btn.clicked.connect(self._choose_screenshot)
         layout.addWidget(self._mode_screenshot_btn)
 
         self._mode_record_btn = QPushButton("● 录屏")
         self._mode_record_btn.setObjectName("modeRecord")
+        self._mode_record_btn.setProperty("active", "false")
         self._mode_record_btn.setFocusPolicy(Qt.FocusPolicy.NoFocus)
         self._mode_record_btn.setCursor(Qt.CursorShape.PointingHandCursor)
-        self._mode_record_btn.setToolTip("录制所选区域")
+        self._mode_record_btn.setToolTip("录屏：框选后开始录制")
         self._mode_record_btn.clicked.connect(self._choose_record)
         layout.addWidget(self._mode_record_btn)
 
         bar.adjustSize()
         return bar
+
+    def _build_record_bar(self) -> QFrame:
+        bar = QFrame(self)
+        bar.setObjectName("recordBar")
+        bar.setStyleSheet(
+            "QFrame#recordBar { background: rgba(30,30,30,235); border-radius: 6px; }"
+            "QPushButton { color: white; background: transparent;"
+            "  border: none; padding: 5px 10px; font-size: 13px;"
+            "  border-radius: 4px; }"
+            "QPushButton:hover { background: rgba(255,255,255,40); }"
+            "QPushButton#startRecord { background: #ff3b30; }"
+            "QPushButton#startRecord:hover { background: #ff5a4f; }"
+            "QLabel { color: #bbb; font-size: 12px; }"
+            "QComboBox { color: white; background: rgba(255,255,255,30);"
+            "  border: 1px solid #666; border-radius: 4px;"
+            "  padding: 2px 6px; font-size: 12px; }"
+            "QComboBox QAbstractItemView { background: #2a2a2a; color: white;"
+            "  selection-background-color: #0a84ff; }")
+        layout = QHBoxLayout(bar)
+        layout.setContentsMargins(8, 5, 8, 5)
+        layout.setSpacing(4)
+
+        self._record_start_btn = QPushButton("● 开始")
+        self._record_start_btn.setObjectName("startRecord")
+        self._record_start_btn.setFocusPolicy(Qt.FocusPolicy.NoFocus)
+        self._record_start_btn.setCursor(Qt.CursorShape.PointingHandCursor)
+        self._record_start_btn.setToolTip("开始录制所选区域 (Enter)")
+        self._record_start_btn.clicked.connect(self._start_record)
+        layout.addWidget(self._record_start_btn)
+
+        self._record_dir_btn = QPushButton("目录")
+        self._record_dir_btn.setFocusPolicy(Qt.FocusPolicy.NoFocus)
+        self._record_dir_btn.setCursor(Qt.CursorShape.PointingHandCursor)
+        self._record_dir_btn.clicked.connect(self._choose_record_dir)
+        layout.addWidget(self._record_dir_btn)
+        self._update_record_dir_button()
+
+        layout.addSpacing(4)
+        res_label = QLabel("分辨率")
+        layout.addWidget(res_label)
+        self._resolution_combo = QComboBox()
+        for label, _size in RESOLUTION_PRESETS:
+            self._resolution_combo.addItem(label)
+        self._resolution_combo.setToolTip("输出分辨率（只缩小，不放大）")
+        self._resolution_combo.currentTextChanged.connect(
+            lambda _text: self._update_resolution_tip())
+        layout.addWidget(self._resolution_combo)
+
+        hint = QLabel("Enter 开始 · Esc 取消")
+        hint.setStyleSheet("color: #aaa; font-size: 11px; padding-left: 6px;")
+        layout.addWidget(hint)
+
+        bar.adjustSize()
+        return bar
+
+    def _update_record_dir_button(self) -> None:
+        if not hasattr(self, "_record_dir_btn"):
+            return
+        name = self._record_dir.name or str(self._record_dir)
+        if len(name) > 10:
+            name = name[:9] + "…"
+        self._record_dir_btn.setText(f"目录：{name}")
+        self._record_dir_btn.setToolTip(
+            f"保存目录：{self._record_dir}\n点击更换")
+
+    def _choose_record_dir(self) -> None:
+        chosen = QFileDialog.getExistingDirectory(
+            self, "选择录屏保存目录", str(self._record_dir),
+            QFileDialog.Option.ShowDirsOnly)
+        if chosen:
+            self._record_dir = Path(chosen)
+            self._update_record_dir_button()
+        self.setFocus()
+
+    def _update_resolution_tip(self) -> None:
+        if not hasattr(self, "_resolution_combo"):
+            return
+        label = self._resolution_combo.currentText()
+        if self._selection.isEmpty():
+            tip = "输出分辨率（只缩小，不放大）"
+        else:
+            sel = self._selection_image_rect()
+            out = fit_output_size(QSize(sel.width(), sel.height()), label)
+            tip = f"输出分辨率：{out.width()}×{out.height()}"
+        self._resolution_combo.setToolTip(tip)
+
+    def _set_mode(self, mode: str) -> None:
+        if mode not in ("screenshot", "record"):
+            return
+        if mode == self.mode and not (self._editing or self._record_setup):
+            self._update_mode_buttons()
+            return
+        if mode == self.mode:
+            self._update_mode_buttons()
+            return
+        self._commit_text_edit()
+        self.mode = mode
+        self._update_mode_buttons()
+        if self._selection.isEmpty() or self._dragging:
+            self.update()
+            return
+        if mode == "record":
+            self._editing = False
+            self._record_setup = True
+            self._toolbar.hide()
+            self._place_record_bar()
+        else:
+            self._record_setup = False
+            self._editing = True
+            self._record_bar.hide()
+            self._place_toolbar()
+        self._claim()
+        self.setFocus()
+        self.update()
+
+    def _update_mode_buttons(self) -> None:
+        pairs = (
+            (self._mode_screenshot_btn, self.mode == "screenshot"),
+            (self._mode_record_btn, self.mode == "record"),
+        )
+        for btn, active in pairs:
+            btn.setProperty("active", "true" if active else "false")
+            btn.style().unpolish(btn)
+            btn.style().polish(btn)
+
+    def _choose_screenshot(self) -> None:
+        self._set_mode("screenshot")
+
+    def _choose_record(self) -> None:
+        self._set_mode("record")
 
     def _place_mode_menu(self) -> None:
         bar = self._mode_menu
@@ -249,49 +390,54 @@ class CaptureOverlay(QWidget):
         x = max(4, (self.width() - bar.width()) // 2)
         bar.move(x, 12)
         bar.show()
+        bar.raise_()
 
-    def _set_screenshot_active(self, active: bool) -> None:
-        btn = self._mode_screenshot_btn
-        btn.setProperty("active", "true" if active else "false")
-        btn.style().unpolish(btn)
-        btn.style().polish(btn)
-
-    def _enter_mode_menu(self) -> None:
+    def _on_selection_confirmed(self) -> None:
         self._commit_text_edit()
-        self._editing = False
-        self._choosing_mode = True
-        self._set_screenshot_active(False)
-        self._toolbar.hide()
-        self._place_mode_menu()
+        self._resize_handle = None
+        if self.mode == "record":
+            self._editing = False
+            self._record_setup = True
+            self._toolbar.hide()
+            self._place_record_bar()
+        else:
+            self._record_setup = False
+            self._editing = True
+            self._record_bar.hide()
+            self._place_toolbar()
         self.update()
 
-    def _hide_mode_menu(self) -> None:
-        self._choosing_mode = False
-        if self._mode_menu is not None:
-            self._mode_menu.hide()
-
-    def _choose_screenshot(self) -> None:
-        if self._selection.isEmpty():
-            return
+    def _place_active_bar(self) -> None:
         if self._editing:
-            self.setFocus()
-            return
-        self._choosing_mode = True
-        self._editing = True
-        self._set_screenshot_active(True)
-        self._claim()
-        self._place_toolbar()
-        self._place_mode_menu()
-        self.setFocus()
-        self.update()
+            self._place_toolbar()
+        elif self._record_setup:
+            self._place_record_bar()
 
-    def _choose_record(self) -> None:
+    def _place_record_bar(self) -> None:
+        bar = self._record_bar
+        bar.adjustSize()
+        rect = self._selection
+        x = rect.right() - bar.width()
+        y = rect.bottom() + 8
+        if y + bar.height() > self.height() - 4:
+            y = rect.top() - bar.height() - 8
+        if y < 4:
+            y = rect.bottom() - bar.height() - 8
+        x = min(max(x, 4.0), self.width() - bar.width() - 4.0)
+        y = min(max(y, 4.0), self.height() - bar.height() - 4.0)
+        bar.move(round(x), round(y))
+        bar.show()
+        self._update_resolution_tip()
+
+    def _start_record(self) -> None:
         if self._selection.isEmpty():
             return
         self._commit_text_edit()
-        self._hide_mode_menu()
         self._claim()
-        self.record_requested.emit(self._selection.toAlignedRect())
+        self.record_requested.emit(
+            self._selection.toAlignedRect(),
+            str(self._record_dir),
+            self._resolution_combo.currentText())
 
     def _place_toolbar(self) -> None:
         bar = self._toolbar
@@ -336,14 +482,18 @@ class CaptureOverlay(QWidget):
         self._ensure_caches()
         if getattr(self, "_editing", False) and getattr(self, "_toolbar", None):
             self._place_toolbar()
-        if (getattr(self, "_choosing_mode", False)
-                and getattr(self, "_mode_menu", None)):
+        elif (getattr(self, "_record_setup", False)
+              and getattr(self, "_record_bar", None)):
+            self._place_record_bar()
+        if getattr(self, "_mode_menu", None) is not None:
             self._place_mode_menu()
 
     def showEvent(self, event) -> None:
         super().showEvent(event)
         # 全屏窗口在 show 之后才拿到最终几何，这里补建一次缓存
         self._ensure_caches()
+        if self._mode_menu is not None:
+            self._place_mode_menu()
 
     def _ensure_caches(self) -> None:
         if self._image.isNull() or self.width() <= 0 or self.height() <= 0:
@@ -442,11 +592,12 @@ class CaptureOverlay(QWidget):
             return
         self._claim()
         pos = self._clamp_point(event.position())
-        if not self._editing:
-            self._hide_mode_menu()
+        if not (self._editing or self._record_setup):
             self._origin = pos
             self._dragging = True
             self._selection = QRectF(pos, pos)
+            self._toolbar.hide()
+            self._record_bar.hide()
             self.update()
             return
         # 调整选区：先命中边框/角上的手柄
@@ -458,6 +609,9 @@ class CaptureOverlay(QWidget):
         # 选区外按拖拽 = 重新框选
         if not self._selection.contains(pos):
             self._start_new_selection(pos)
+            return
+        if self._record_setup:
+            self.setFocus()
             return
         # 标注模式
         img_pos = self._to_image(self._clamp_to_selection(pos))
@@ -474,7 +628,7 @@ class CaptureOverlay(QWidget):
             old = QRectF(self._selection)
             self._apply_resize(pos)
             self._repaint_region(old, self._selection)
-            self._place_toolbar()
+            self._place_active_bar()
         elif self._dragging:
             old = QRectF(self._selection)
             self._selection = QRectF(self._origin, pos).normalized()
@@ -501,7 +655,7 @@ class CaptureOverlay(QWidget):
         if self._resize_handle is not None:
             self._apply_resize(pos)
             self._resize_handle = None
-            self._place_toolbar()
+            self._place_active_bar()
             self.update()
             return
         if self._dragging:
@@ -509,10 +663,12 @@ class CaptureOverlay(QWidget):
             self._selection = QRectF(self._origin, pos).normalized()
             if (self._selection.width() >= 5
                     and self._selection.height() >= 5):
-                self._enter_mode_menu()
+                self._on_selection_confirmed()
                 self._update_hover_cursor(pos)
             else:
                 self._selection = QRectF()
+                self._toolbar.hide()
+                self._record_bar.hide()
             self.update()
             return
         if self._draft is not None and self._press_img is not None:
@@ -530,9 +686,10 @@ class CaptureOverlay(QWidget):
         """在选区外拖拽：放弃当前选区与标注，重新框选。"""
         self._commit_text_edit()
         self._resize_handle = None
-        self._hide_mode_menu()
         self._editing = False
+        self._record_setup = False
         self._toolbar.hide()
+        self._record_bar.hide()
         self._selection = QRectF(pos, pos)
         self._origin = pos
         self._dragging = True
@@ -542,7 +699,8 @@ class CaptureOverlay(QWidget):
         self.update()
 
     def _hit_handle(self, pos: QPointF) -> str | None:
-        if not self._editing or self._selection.isEmpty():
+        if (not (self._editing or self._record_setup)
+                or self._selection.isEmpty()):
             return None
         r = self._selection
         h = self.HANDLE_SIZE
@@ -709,7 +867,6 @@ class CaptureOverlay(QWidget):
 
     def _cancel(self) -> None:
         self._discard_text_edit()
-        self._hide_mode_menu()
         self.cancelled.emit()
         self.close()
 
@@ -719,11 +876,12 @@ class CaptureOverlay(QWidget):
         ctrl = bool(mods & Qt.KeyboardModifier.ControlModifier)
         alt = bool(mods & Qt.KeyboardModifier.AltModifier)
         self._claim()
-        if self._choosing_mode and not self._editing:
+        if key == Qt.Key.Key_Escape:
+            self._cancel()
+            return
+        if self._record_setup:
             if key in (Qt.Key.Key_Return, Qt.Key.Key_Enter):
-                self._choose_screenshot()
-            elif key == Qt.Key.Key_Escape:
-                self._cancel()
+                self._start_record()
             return
         if key in (Qt.Key.Key_Return, Qt.Key.Key_Enter):
             if ctrl:
@@ -736,8 +894,6 @@ class CaptureOverlay(QWidget):
             self.copy_and_close()
         elif ctrl and key == Qt.Key.Key_Z:
             self.undo()
-        elif key == Qt.Key.Key_Escape:
-            self._cancel()
         elif self._editing and not mods and key in TOOL_SHORTCUTS:
             self._set_tool(TOOL_SHORTCUTS[key])
         else:
@@ -775,7 +931,10 @@ class CaptureOverlay(QWidget):
         rect = self._selection
         if rect.isEmpty():
             if not self._dragging:
-                self._draw_hint(painter, "拖动选择区域 · 右键 / Esc 取消")
+                action = "录屏" if self.mode == "record" else "截屏"
+                self._draw_hint(
+                    painter,
+                    f"拖动选择{action}区域 · 右键 / Esc 取消")
             painter.end()
             return
 
@@ -806,7 +965,7 @@ class CaptureOverlay(QWidget):
         painter.setBrush(Qt.BrushStyle.NoBrush)
         painter.drawRect(rect)
 
-        if self._editing:
+        if self._editing or self._record_setup:
             painter.setPen(QPen(QColor("#0a84ff"), 1))
             painter.setBrush(QColor("white"))
             for point in self._handle_points():

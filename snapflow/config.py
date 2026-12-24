@@ -31,3 +31,13 @@ def load() -> dict:
     except Exception:  # noqa: BLE001 - 配置损坏时用默认值，不影响启动
         log.warning("配置文件解析失败，使用默认配置", exc_info=True)
         return dict(DEFAULTS)
+
+
+def save(data: dict) -> None:
+    try:
+        CONFIG_PATH.parent.mkdir(parents=True, exist_ok=True)
+        CONFIG_PATH.write_text(
+            json.dumps(data, ensure_ascii=False, indent=2) + "\n",
+            encoding="utf-8")
+    except OSError:
+        log.warning("写入配置文件失败", exc_info=True)

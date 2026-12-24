@@ -131,24 +131,23 @@ p.end()
 overlay = CaptureOverlay(base, PluginRegistry())
 check("overlay 构造", overlay._scale > 0)
 overlay.show()
-
-# 拖拽框选 -> 应进入编辑模式并显示工具条
-QTest.mousePress(overlay, Qt.MouseButton.LeftButton, pos=QPoint(40, 40))
-QTest.mouseMove(overlay, QPoint(300, 240))
-QTest.mouseRelease(overlay, Qt.MouseButton.LeftButton, pos=QPoint(300, 240))
-check("框选后显示截屏/录屏菜单",
-      overlay._choosing_mode and overlay._mode_menu.isVisible())
-check("选模式前不进入标注",
-      not overlay._editing and not overlay._toolbar.isVisible())
-overlay._mode_screenshot_btn.click()
-check("点击截屏进入标注模式",
-      overlay._editing and overlay._choosing_mode
-      and overlay._mode_menu.isVisible())
-check("工具条显示", overlay._toolbar.isVisible())
+check("Alt+A 后顶部显示截屏/录屏按钮",
+      overlay._mode_menu.isVisible() and overlay.mode == "screenshot")
+check("默认截屏模式高亮",
+      overlay._mode_screenshot_btn.property("active") == "true"
+      and overlay._mode_record_btn.property("active") == "false")
 check("截屏/录屏固定在顶部正中央",
       overlay._mode_menu.y() == 12
       and abs(overlay._mode_menu.geometry().center().x()
               - overlay.width() // 2) <= 1)
+
+# 默认截屏模式：拖拽框选后直接进入标注工具条
+QTest.mousePress(overlay, Qt.MouseButton.LeftButton, pos=QPoint(40, 40))
+QTest.mouseMove(overlay, QPoint(300, 240))
+QTest.mouseRelease(overlay, Qt.MouseButton.LeftButton, pos=QPoint(300, 240))
+check("默认截屏框选后直接进入标注",
+      overlay._editing and overlay._toolbar.isVisible()
+      and overlay._mode_menu.isVisible())
 
 # 默认矩形工具：选区内拖一个矩形标注
 QTest.mousePress(overlay, Qt.MouseButton.LeftButton, pos=QPoint(60, 60))
@@ -207,7 +206,7 @@ QTest.mousePress(overlay, Qt.MouseButton.LeftButton, pos=QPoint(10, 10))
 QTest.mouseMove(overlay, QPoint(90, 70))
 QTest.mouseRelease(overlay, Qt.MouseButton.LeftButton, pos=QPoint(90, 70))
 check("框外拖拽重新框选",
-      overlay._choosing_mode and len(overlay.annotations) == 0
+      overlay._editing and len(overlay.annotations) == 0
       and overlay._selection.width() > 10)
 
 # Esc 取消路径
@@ -225,10 +224,9 @@ ov2.show()
 QTest.mousePress(ov2, Qt.MouseButton.LeftButton, pos=QPoint(40, 40))
 QTest.mouseMove(ov2, QPoint(300, 240))
 QTest.mouseRelease(ov2, Qt.MouseButton.LeftButton, pos=QPoint(300, 240))
-check("新覆盖层框选后显示模式菜单",
-      ov2._choosing_mode and ov2._mode_menu.isVisible())
-ov2._mode_screenshot_btn.click()
-check("新覆盖层选择截屏", ov2._editing)
+check("新覆盖层默认截屏直接进入标注",
+      ov2._editing and ov2._toolbar.isVisible()
+      and ov2._mode_menu.isVisible())
 QTest.keyClick(ov2, Qt.Key.Key_A)
 check("A 切换到箭头", ov2.tool == "arrow")
 QTest.keyClick(ov2, Qt.Key.Key_M)
@@ -262,7 +260,6 @@ try:
     QTest.mousePress(ov4, Qt.MouseButton.LeftButton, pos=QPoint(40, 40))
     QTest.mouseMove(ov4, QPoint(300, 240))
     QTest.mouseRelease(ov4, Qt.MouseButton.LeftButton, pos=QPoint(300, 240))
-    ov4._mode_screenshot_btn.click()
     QTest.mouseDClick(ov4, Qt.MouseButton.LeftButton, pos=QPoint(150, 150))
     check("双击选区内复制", len(copied) == 1 and len(finished) == 1)
 finally:
@@ -285,7 +282,6 @@ ov6.show()
 QTest.mousePress(ov6, Qt.MouseButton.LeftButton, pos=QPoint(40, 40))
 QTest.mouseMove(ov6, QPoint(300, 240))
 QTest.mouseRelease(ov6, Qt.MouseButton.LeftButton, pos=QPoint(300, 240))
-ov6._mode_screenshot_btn.click()
 saved = []
 ov6.save = lambda: saved.append(1)
 QTest.keyClick(ov6, Qt.Key.Key_S, modifier=Qt.KeyboardModifier.AltModifier)
@@ -307,7 +303,6 @@ ov_far.show()
 QTest.mousePress(ov_far, Qt.MouseButton.LeftButton, pos=QPoint(600, 400))
 QTest.mouseMove(ov_far, QPoint(800, 600))
 QTest.mouseRelease(ov_far, Qt.MouseButton.LeftButton, pos=QPoint(1000, 800))
-ov_far._mode_screenshot_btn.click()
 QTest.mousePress(ov_far, Qt.MouseButton.LeftButton, pos=QPoint(700, 500))
 QTest.mouseMove(ov_far, QPoint(800, 600))
 QTest.mouseRelease(ov_far, Qt.MouseButton.LeftButton, pos=QPoint(900, 700))
@@ -330,51 +325,67 @@ check("远端选区：Enter 复制带上标注",
       len(far_copied) == 1
       and all(_is_red(far_copied[0], x, y) for x, y in far_edges))
 
-# 2d. 选区菜单：录屏信号 / Enter 默认截屏
-ov_rec = CaptureOverlay(base.copy(), PluginRegistry())
+# 2d. 录屏流程：先选录屏模式 -> 框选 -> 准备条 -> 点击开始
+ov_rec = CaptureOverlay(
+    base.copy(), PluginRegistry(), record_dir="/tmp/snapflow_rec_test")
 ov_rec.resize(400, 300)
 ov_rec.show()
-record_rects = []
-ov_rec.record_requested.connect(record_rects.append)
+check("录屏模式未框选时不显示准备条",
+      ov_rec._mode_record_btn.isVisible()
+      and not ov_rec._record_bar.isVisible())
+ov_rec._mode_record_btn.click()
+check("切换到录屏模式",
+      ov_rec.mode == "record"
+      and ov_rec._mode_record_btn.property("active") == "true"
+      and ov_rec._mode_screenshot_btn.property("active") == "false")
+record_reqs = []
+ov_rec.record_requested.connect(
+    lambda r, d, res: record_reqs.append((r, d, res)))
 QTest.mousePress(ov_rec, Qt.MouseButton.LeftButton, pos=QPoint(50, 50))
 QTest.mouseMove(ov_rec, QPoint(250, 200))
 QTest.mouseRelease(ov_rec, Qt.MouseButton.LeftButton, pos=QPoint(250, 200))
-check("录屏前显示模式菜单",
-      ov_rec._choosing_mode and ov_rec._mode_menu.isVisible())
-ov_rec._mode_record_btn.click()
-check("点击录屏发出选区",
-      len(record_rects) == 1 and record_rects[0].width() == 200
-      and record_rects[0].height() == 150
-      and not ov_rec._editing and not ov_rec._choosing_mode)
+check("录屏模式框选后显示准备条",
+      ov_rec._record_setup and ov_rec._record_bar.isVisible()
+      and not ov_rec._editing and not ov_rec._toolbar.isVisible())
+check("准备条包含开始/目录/分辨率",
+      ov_rec._record_start_btn.isVisible()
+      and ov_rec._record_dir_btn.isVisible()
+      and ov_rec._resolution_combo.count() == 4)
+ov_rec._resolution_combo.setCurrentText("720p")
+ov_rec._record_start_btn.click()
+check("点击开始发出选区/目录/分辨率",
+      len(record_reqs) == 1
+      and record_reqs[0][0].width() == 200
+      and record_reqs[0][0].height() == 150
+      and record_reqs[0][1] == "/tmp/snapflow_rec_test"
+      and record_reqs[0][2] == "720p")
 
-ov_enter = CaptureOverlay(base.copy(), PluginRegistry())
-ov_enter.resize(400, 300)
-ov_enter.show()
-QTest.mousePress(ov_enter, Qt.MouseButton.LeftButton, pos=QPoint(40, 40))
-QTest.mouseMove(ov_enter, QPoint(200, 160))
-QTest.mouseRelease(ov_enter, Qt.MouseButton.LeftButton, pos=QPoint(200, 160))
-QTest.keyClick(ov_enter, Qt.Key.Key_Return)
-check("模式菜单 Enter 进入截屏标注",
-      ov_enter._editing and ov_enter._toolbar.isVisible())
-
-# 2d-2. 已选截屏后仍可改选录屏（选区保留）
+# 2d-2. 截屏标注中可切到录屏准备（选区保留），并可切回截屏
 ov_switch = CaptureOverlay(base.copy(), PluginRegistry())
 ov_switch.resize(400, 300)
 ov_switch.show()
 QTest.mousePress(ov_switch, Qt.MouseButton.LeftButton, pos=QPoint(40, 40))
 QTest.mouseMove(ov_switch, QPoint(240, 180))
 QTest.mouseRelease(ov_switch, Qt.MouseButton.LeftButton, pos=QPoint(240, 180))
-ov_switch._mode_screenshot_btn.click()
-switch_rects = []
-ov_switch.record_requested.connect(switch_rects.append)
 check("截屏后选区仍保留",
       ov_switch._editing and not ov_switch._selection.isEmpty())
-check("截屏后顶部模式按钮仍常驻",
-      ov_switch._choosing_mode and ov_switch._mode_menu.isVisible())
 ov_switch._mode_record_btn.click()
-check("截屏后可返回并选择录屏",
-      len(switch_rects) == 1 and switch_rects[0].width() == 200
-      and switch_rects[0].height() == 140)
+check("截屏后可切到录屏准备",
+      ov_switch._record_setup and ov_switch._record_bar.isVisible()
+      and not ov_switch._editing and ov_switch._mode_menu.isVisible())
+ov_switch._mode_screenshot_btn.click()
+check("录屏准备时可切回截屏",
+      ov_switch._editing and ov_switch._toolbar.isVisible()
+      and not ov_switch._record_bar.isVisible())
+ov_switch._mode_record_btn.click()
+switch_reqs = []
+ov_switch.record_requested.connect(
+    lambda r, d, res: switch_reqs.append((r, d, res)))
+ov_switch._record_start_btn.click()
+check("切换录屏后点击开始发出选区",
+      len(switch_reqs) == 1
+      and switch_reqs[0][0].width() == 200
+      and switch_reqs[0][0].height() == 140)
 
 # 2e. 选区逻辑坐标 -> 整屏截图像素坐标（多屏 + HiDPI 缩放）
 from snapflow.app import selection_to_pixel_rect
@@ -393,7 +404,14 @@ check("副屏选区换算像素",
 # 2f. 录屏编码：合成帧走真实 GStreamer/ffmpeg 编码，产出非空 WebM
 import shutil as _shutil
 import time as _time
-from snapflow.recording import Recorder, RecordError
+from snapflow.recording import Recorder, RecordError, fit_output_size
+
+check("分辨率原始保持尺寸",
+      fit_output_size(QSize(800, 600), "原始") == QSize(800, 600))
+check("分辨率720p等比缩小",
+      fit_output_size(QSize(1920, 1200), "720p") == QSize(1152, 720))
+check("分辨率不放大",
+      fit_output_size(QSize(800, 600), "1080p") == QSize(800, 600))
 
 if _shutil.which("gst-launch-1.0") or _shutil.which("ffmpeg"):
     class _FakeGrabber:
@@ -433,6 +451,40 @@ if _shutil.which("gst-launch-1.0") or _shutil.which("ffmpeg"):
         rec2.discard()
         check("丢弃录屏删除文件",
               rec2.output is None or not rec2.output.exists())
+
+        # 分辨率缩放输出
+        rec3 = Recorder(QRect(0, 0, 64, 48), fps=10,
+                        output_dir=Path(d), output_size=QSize(32, 24),
+                        grabber=_FakeGrabber())
+        rec3.start()
+        _time.sleep(0.25)
+        scaled_out = rec3.stop()
+        if _shutil.which("gst-discoverer-1.0"):
+            probe = subprocess.run(
+                ["gst-discoverer-1.0", str(scaled_out)],
+                capture_output=True, text=True, timeout=15).stdout
+            check("录屏按所选分辨率输出",
+                  "Width: 32" in probe and "Height: 24" in probe)
+
+        # 暂停/继续：暂停期间不抓帧，暂停时间不计入视频时长
+        rec4 = Recorder(QRect(0, 0, 64, 48), fps=10,
+                        output_dir=Path(d), grabber=_FakeGrabber())
+        rec4.start()
+        _time.sleep(0.2)
+        rec4.pause()
+        _time.sleep(0.08)
+        paused_frames = rec4.frame_count
+        _time.sleep(0.35)
+        still_frames = rec4.frame_count
+        check("暂停期间不再抓帧",
+              rec4.is_paused and still_frames <= paused_frames + 1)
+        rec4.resume()
+        _time.sleep(0.25)
+        resume_frames = rec4.frame_count
+        pause_out = rec4.stop()
+        check("恢复后继续抓帧", resume_frames >= still_frames + 1)
+        check("暂停时长不计入录屏",
+              rec4.elapsed < 0.75 and pause_out.stat().st_size > 0)
 else:
     print("SKIP 未找到 gst-launch-1.0 / ffmpeg，跳过录屏编码测试")
 
@@ -453,13 +505,29 @@ check("录屏边界框点击穿透",
           Qt.WidgetAttribute.WA_TransparentForMouseEvents))
 frame.close()
 
-# 2g. 录屏悬浮控制条：计时格式与停止信号
+# 2g. 录屏悬浮控制条：计时 / 分辨率 / 暂停 / 停止
 from snapflow.ui import RecordingControl
 
-ctrl = RecordingControl(started_at=_time.monotonic() - 65)
+ctrl = RecordingControl(started_at=_time.monotonic() - 65, info="1280×720")
 check("录屏控制条计时格式",
       ctrl.format_time(65) == "01:05"
       and ctrl._time_label.text() == "01:05")
+check("录屏控制条显示分辨率", ctrl._info_label.text() == "1280×720")
+pauses = []
+ctrl.pause_requested.connect(lambda: pauses.append(1))
+QTest.keyClick(ctrl, Qt.Key.Key_Space)
+check("空格请求暂停", len(pauses) == 1)
+ctrl.set_paused(True)
+check("暂停状态更新按钮与文案",
+      ctrl._pause_btn.text() == "继续"
+      and ctrl._state_label.text() == "已暂停")
+frozen = ctrl.elapsed()
+_time.sleep(0.15)
+check("暂停时计时冻结", abs(ctrl.elapsed() - frozen) < 0.02)
+ctrl.set_paused(False)
+check("继续后恢复录制状态",
+      ctrl._pause_btn.text() == "暂停"
+      and ctrl._state_label.text() == "录制中")
 stops = []
 ctrl.stop_requested.connect(lambda: stops.append(1))
 QTest.keyClick(ctrl, Qt.Key.Key_Escape)
