@@ -142,11 +142,13 @@ check("选模式前不进入标注",
       not overlay._editing and not overlay._toolbar.isVisible())
 overlay._mode_screenshot_btn.click()
 check("点击截屏进入标注模式",
-      overlay._editing and not overlay._choosing_mode)
+      overlay._editing and overlay._choosing_mode
+      and overlay._mode_menu.isVisible())
 check("工具条显示", overlay._toolbar.isVisible())
-check("工具条常驻截屏/录屏切换",
-      overlay._toolbar_screenshot_btn.isVisible()
-      and overlay._toolbar_record_btn.isVisible())
+check("截屏/录屏固定在顶部正中央",
+      overlay._mode_menu.y() == 12
+      and abs(overlay._mode_menu.geometry().center().x()
+              - overlay.width() // 2) <= 1)
 
 # 默认矩形工具：选区内拖一个矩形标注
 QTest.mousePress(overlay, Qt.MouseButton.LeftButton, pos=QPoint(60, 60))
@@ -367,7 +369,9 @@ switch_rects = []
 ov_switch.record_requested.connect(switch_rects.append)
 check("截屏后选区仍保留",
       ov_switch._editing and not ov_switch._selection.isEmpty())
-ov_switch._toolbar_record_btn.click()
+check("截屏后顶部模式按钮仍常驻",
+      ov_switch._choosing_mode and ov_switch._mode_menu.isVisible())
+ov_switch._mode_record_btn.click()
 check("截屏后可返回并选择录屏",
       len(switch_rects) == 1 and switch_rects[0].width() == 200
       and switch_rects[0].height() == 140)

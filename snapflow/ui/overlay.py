@@ -147,32 +147,10 @@ class CaptureOverlay(QWidget):
             "  border: none; padding: 4px 8px; font-size: 13px; }"
             "QPushButton:hover { background: rgba(255,255,255,40); }"
             "QPushButton[active=\"true\"] { background: #0a84ff;"
-            "  border-radius: 4px; }"
-            "QPushButton[record=\"true\"] { background: #ff3b30;"
-            "  border-radius: 4px; }"
-            "QPushButton[record=\"true\"]:hover { background: #ff5a4f; }")
+            "  border-radius: 4px; }")
         layout = QHBoxLayout(bar)
         layout.setContentsMargins(8, 4, 8, 4)
         layout.setSpacing(2)
-
-        # 模式切换常驻在工具条最左侧：截屏后可随时改选录屏
-        self._toolbar_screenshot_btn = QPushButton("截屏")
-        self._toolbar_screenshot_btn.setProperty("active", "true")
-        self._toolbar_screenshot_btn.setFocusPolicy(Qt.FocusPolicy.NoFocus)
-        self._toolbar_screenshot_btn.setCursor(
-            Qt.CursorShape.PointingHandCursor)
-        self._toolbar_screenshot_btn.setToolTip("当前为截屏标注模式")
-        self._toolbar_screenshot_btn.clicked.connect(self._choose_screenshot)
-        layout.addWidget(self._toolbar_screenshot_btn)
-
-        self._toolbar_record_btn = QPushButton("● 录屏")
-        self._toolbar_record_btn.setProperty("record", "true")
-        self._toolbar_record_btn.setFocusPolicy(Qt.FocusPolicy.NoFocus)
-        self._toolbar_record_btn.setCursor(Qt.CursorShape.PointingHandCursor)
-        self._toolbar_record_btn.setToolTip("改为录制所选区域")
-        self._toolbar_record_btn.clicked.connect(self._choose_record)
-        layout.addWidget(self._toolbar_record_btn)
-        layout.addSpacing(6)
 
         self._tool_buttons: dict[str, QPushButton] = {}
         for tool, label in TOOLS:
@@ -239,6 +217,7 @@ class CaptureOverlay(QWidget):
             "  border: none; padding: 6px 16px; font-size: 13px;"
             "  border-radius: 4px; }"
             "QPushButton:hover { background: rgba(255,255,255,45); }"
+            "QPushButton[active=\"true\"] { background: #0a84ff; }"
             "QPushButton#modeRecord { background: #ff3b30; }"
             "QPushButton#modeRecord:hover { background: #ff5a4f; }")
         layout = QHBoxLayout(bar)
@@ -246,6 +225,7 @@ class CaptureOverlay(QWidget):
         layout.setSpacing(4)
 
         self._mode_screenshot_btn = QPushButton("截屏")
+        self._mode_screenshot_btn.setProperty("active", "false")
         self._mode_screenshot_btn.setFocusPolicy(Qt.FocusPolicy.NoFocus)
         self._mode_screenshot_btn.setCursor(Qt.CursorShape.PointingHandCursor)
         self._mode_screenshot_btn.setToolTip("进入标注并复制/保存 (Enter)")
@@ -266,22 +246,21 @@ class CaptureOverlay(QWidget):
     def _place_mode_menu(self) -> None:
         bar = self._mode_menu
         bar.adjustSize()
-        rect = self._selection
-        x = rect.right() - bar.width()
-        y = rect.bottom() + 8
-        if y + bar.height() > self.height() - 4:
-            y = rect.top() - bar.height() - 8
-        if y < 4:
-            y = rect.bottom() - bar.height() - 8
-        x = min(max(x, 4.0), self.width() - bar.width() - 4.0)
-        y = min(max(y, 4.0), self.height() - bar.height() - 4.0)
-        bar.move(round(x), round(y))
+        x = max(4, (self.width() - bar.width()) // 2)
+        bar.move(x, 12)
         bar.show()
+
+    def _set_screenshot_active(self, active: bool) -> None:
+        btn = self._mode_screenshot_btn
+        btn.setProperty("active", "true" if active else "false")
+        btn.style().unpolish(btn)
+        btn.style().polish(btn)
 
     def _enter_mode_menu(self) -> None:
         self._commit_text_edit()
         self._editing = False
         self._choosing_mode = True
+        self._set_screenshot_active(False)
         self._toolbar.hide()
         self._place_mode_menu()
         self.update()
@@ -297,10 +276,12 @@ class CaptureOverlay(QWidget):
         if self._editing:
             self.setFocus()
             return
-        self._hide_mode_menu()
+        self._choosing_mode = True
         self._editing = True
+        self._set_screenshot_active(True)
         self._claim()
         self._place_toolbar()
+        self._place_mode_menu()
         self.setFocus()
         self.update()
 
