@@ -1,8 +1,8 @@
 """命令行入口。
 
 用法：
-    python -m snapflow capture    # 立即截一次（进程内完成，适合测试）
-    python -m snapflow trigger    # 通知常驻 daemon 截图（桌面快捷键绑定这个）
+    python -m snapflow capture    # 立即打开区域选择（截图/录屏，进程内完成）
+    python -m snapflow trigger    # 通知常驻 daemon（桌面快捷键绑定这个）
     python -m snapflow daemon     # 常驻：本地 socket + X11 全局热键
 """
 
@@ -19,10 +19,10 @@ def main(argv: list[str] | None = None) -> int:
     parser = argparse.ArgumentParser(prog="snapflow", description=__doc__)
     sub = parser.add_subparsers(dest="command")
 
-    sub.add_parser("capture", help="立即截取一次屏幕区域（进程内完成）")
+    sub.add_parser("capture", help="立即打开区域选择：截图或录屏（进程内完成）")
     sub.add_parser(
         "trigger",
-        help="通知常驻 daemon 截图；daemon 不在线时退化为直接截图")
+        help="通知常驻 daemon 打开区域选择；daemon 不在线时退化为直接启动")
 
     daemon = sub.add_parser("daemon", help="常驻：等待快捷键触发")
     daemon.add_argument("--hotkey", default="Ctrl+Shift+A",
@@ -92,7 +92,7 @@ def _run_daemon(app, hotkey_spec: str) -> int:
             return 2
         hotkey.triggered.connect(snap.capture)
         app._hotkey = hotkey  # 持有引用
-        print(f"snapflow daemon 已常驻，按 {hotkey_spec} 唤起截图。")
+        print(f"snapflow daemon 已常驻，按 {hotkey_spec} 唤起截图/录屏。")
 
     _install_sigint(app)
     timer = QTimer()  # 保持 Python 侧可响应 SIGINT

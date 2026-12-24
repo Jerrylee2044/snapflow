@@ -51,13 +51,13 @@ cat > "$BUILD/usr/share/applications/snapflow.desktop" <<'EOF'
 [Desktop Entry]
 Type=Application
 Name=Snapflow
-Name[zh_CN]=Snapflow 截图
-Comment=Screenshot with annotation (X11 & Wayland)
-Comment[zh_CN]=截图与标注工具（支持 X11 与 Wayland）
+Name[zh_CN]=Snapflow 截图录屏
+Comment=Screenshot and screen recording (X11 & Wayland)
+Comment[zh_CN]=截图、标注与区域录屏工具（支持 X11 与 Wayland）
 Exec=snapflow trigger
 Icon=snapflow
 Categories=Utility;Graphics;
-Keywords=screenshot;capture;annotation;截图;
+Keywords=screenshot;capture;annotation;record;recording;截图;录屏;
 StartupNotify=false
 EOF
 
@@ -67,8 +67,8 @@ cat > "$BUILD/etc/xdg/autostart/snapflow.desktop" <<'EOF'
 Type=Application
 Name=Snapflow Daemon
 Name[zh_CN]=Snapflow 后台服务
-Comment=Warm trigger service for the Snapflow screenshot tool
-Comment[zh_CN]=截图工具 Snapflow 的常驻触发器
+Comment=Warm trigger service for the Snapflow screenshot/recording tool
+Comment[zh_CN]=Snapflow 截图录屏的常驻触发器
 Exec=snapflow daemon
 Icon=snapflow
 NoDisplay=true
@@ -83,10 +83,12 @@ Priority: optional
 Architecture: all
 Maintainer: jerrylee <jerrylee@localhost>
 Depends: python3, python3-pyqt6, python3-dbus-next, libxtst6, wl-clipboard | xclip
-Recommends: grim
-Description: 截图与标注工具（X11 优先，Wayland 经 XDG Portal / grim 兜底）
- 微信式单层交互：拖拽框选后在选区旁直接标注（矩形/箭头/文字/马赛克），
- Enter 复制到剪贴板，Ctrl+Enter 保存到 ~/Pictures/截图/。
+Recommends: grim, gstreamer1.0-tools, gstreamer1.0-plugins-base, gstreamer1.0-plugins-good
+Suggests: ffmpeg
+Description: 截图、标注与区域录屏工具（X11 优先，Wayland 经 XDG Portal / grim 兜底）
+ 微信式单层交互：拖拽框选后选择截屏或录屏。截屏可在选区旁直接标注
+ （矩形/箭头/文字/马赛克），Enter 复制到剪贴板，Ctrl+Enter 保存到
+ ~/Pictures/截图/；录屏把选区实时编码为 WebM 保存到 ~/Videos/录屏/。
  .
  Wayland 下经 XDG Portal 截图（GNOME/KDE），wlroots 系合成器使用 grim，
  X11 使用内置的 mss。内置全局热键仅限 X11；Wayland 请绑定桌面快捷键到

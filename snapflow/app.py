@@ -3,11 +3,15 @@
 from __future__ import annotations
 
 import logging
+import os
+import shutil
+import subprocess
 import sys
 import time
 import atexit
+from pathlib import Path
 
-from PyQt6.QtCore import QEventLoop, QObject, QRect, Qt, QTimer
+from PyQt6.QtCore import QEventLoop, QObject, QRect, QSize, Qt, QTimer
 from PyQt6.QtGui import QGuiApplication, QImage
 from PyQt6.QtWidgets import QApplication, QMessageBox, QWidget
 
@@ -15,7 +19,8 @@ from .backends import candidate_backends
 from .backends.base import CaptureCancelled, CaptureError, ScreenBackend
 from . import config
 from .plugins import PluginRegistry
-from .ui import CaptureOverlay
+from .recording import Recorder, RecordError
+from .ui import CaptureOverlay, RecordingControl
 
 log = logging.getLogger(__name__)
 
@@ -39,6 +44,27 @@ def screen_for_physical_point(screens, point) -> str | None:
             return name
         phys_x += w * dpr
     return None
+
+
+def selection_to_pixel_rect(screen_geometry: QRect, virtual_geometry: QRect,
+                            selection: QRect, shot_size: QSize) -> QRect:
+    """把某块屏幕上的选区（逻辑坐标）换算成整屏截图里的像素矩形。
+
+    整屏截图与虚拟桌面逻辑坐标的缩放系数可能不为 1（HiDPI），换算方式
+    与 crop_to_screen 保持一致，录屏时直接按这块像素区域抓帧。
+    """
+    if (virtual_geometry.width() <= 0 or virtual_geometry.height() <= 0
+            or selection.isEmpty()):
+        return QRect()
+    sx = shot_size.width() / virtual_geometry.width()
+    sy = shot_size.height() / virtual_geometry.height()
+    x = round((screen_geometry.x() - virtual_geometry.x()
+               + selection.x()) * sx)
+    y = round((screen_geometry.y() - virtual_geometry.y()
+               + selection.y()) * sy)
+    w = round(selection.width() * sx)
+    h = round(selection.height() * sy)
+    return QRect(x, y, w, h)
 
 
 def crop_to_screen(image: QImage, screen_geometry: QRect,
@@ -66,7 +92,7 @@ def crop_to_screen(image: QImage, screen_geometry: QRect,
 
 
 class SnapflowApp(QObject):
-    """一次截图流程：冻结全屏 -> 覆盖层框选标注 -> 复制/保存。
+    """一次截图/录屏流程：冻结全屏 -> 覆盖层框选 -> 截屏标注或录制选区。
 
     ``one_shot=True`` 时流程结束（或取消）即退出进程，供 CLI/快捷键绑定使用；
     否则常驻，等待下一次触发。
@@ -81,7 +107,14 @@ class SnapflowApp(QObject):
         self._portal_permission: bool | None = None
         self._pending_restore = None
         self._config = config.load()
+        self._virtual_geometry = QRect()
+        self._shot_size = QSize()
+        self._recording_active = False
+        self._recorder: Recorder | None = None
+        self._recording_control: RecordingControl | None = None
+        self._recording_timer: QTimer | None = None
         atexit.register(self._restore_pending_animations)
+        atexit.register(self._discard_recording)
 
         self._backends: list[ScreenBackend] = candidate_backends()
         log.info("截图后端候选：%s",
@@ -91,6 +124,10 @@ class SnapflowApp(QObject):
     # ---- 流程 ----
 
     def capture(self) -> None:
+        if self._recording_active:
+            log.info("录屏中再次触发快捷键：停止并保存")
+            self._stop_recording()
+            return
         if self._busy:
             log.debug("已有截图流程进行中，忽略本次触发")
             return
@@ -119,6 +156,8 @@ class SnapflowApp(QObject):
         只随 X11 窗口更新），因此不用光标判定屏幕，改为多覆盖层方案。
         """
         virtual = QGuiApplication.primaryScreen().virtualGeometry()
+        self._virtual_geometry = virtual
+        self._shot_size = shot.size()
         self._overlays = []
         for screen in QGuiApplication.screens():
             image = crop_to_screen(shot, screen.geometry(), virtual)
@@ -127,6 +166,8 @@ class SnapflowApp(QObject):
                 lambda ov=overlay: self._claim_overlay(ov))
             overlay.finished.connect(self._end_session)
             overlay.cancelled.connect(self._end_session)
+            overlay.record_requested.connect(
+                lambda rect, ov=overlay: self._start_recording(ov, rect))
             overlay.destroyed.connect(
                 lambda _obj=None, ov=overlay: self._overlay_destroyed(ov))
             self._overlays.append(overlay)
@@ -148,18 +189,132 @@ class SnapflowApp(QObject):
     def _overlay_destroyed(self, overlay: CaptureOverlay) -> None:
         if overlay in self._overlays:
             self._overlays.remove(overlay)
-        if not self._overlays and self._busy:
+        if (not self._overlays and self._busy
+                and not self._recording_active):
             self._end_session()
 
-    def _end_session(self) -> None:
+    def _end_session(self, keep_busy: bool = False) -> None:
         if not self._overlays:
-            if self._busy:
+            if self._busy and not keep_busy and not self._recording_active:
                 self._reset()
             return
         overlays, self._overlays = self._overlays, []
         for overlay in overlays:
             overlay.close()
+        if not keep_busy and not self._recording_active:
+            self._reset()
+
+    # ---- 录屏 ----
+
+    def _start_recording(self, overlay: CaptureOverlay,
+                         selection: QRect) -> None:
+        if self._recording_active:
+            return
+        screen = overlay.screen()
+        screen_geo = overlay.geometry()
+        pixel_rect = selection_to_pixel_rect(
+            screen_geo, self._virtual_geometry, selection, self._shot_size)
+        global_rect = QRect(
+            screen_geo.x() + selection.x(), screen_geo.y() + selection.y(),
+            selection.width(), selection.height())
+        log.info("开始录屏：选区 %s -> 像素 %s", global_rect, pixel_rect)
+        self._recording_active = True
+        self._end_session(keep_busy=True)
+
+        fps = int(self._config.get("record_fps", 15))
+        raw_dir = str(self._config.get("record_dir") or "").strip()
+        output_dir = Path(os.path.expanduser(raw_dir)) if raw_dir else None
+        try:
+            recorder = Recorder(
+                pixel_rect, fps=fps, output_dir=output_dir,
+                backends=list(self._backends))
+            recorder.start()
+        except RecordError as exc:
+            log.warning("无法开始录屏：%s", exc)
+            self._recording_active = False
+            QMessageBox.warning(None, "snapflow", f"无法开始录屏：{exc}")
+            self._reset()
+            return
+
+        self._recorder = recorder
+        control = RecordingControl(started_at=time.monotonic())
+        control.place_near(global_rect, screen)
+        control.stop_requested.connect(self._stop_recording)
+        self._recording_control = control
+        control.show()
+
+        timer = QTimer(self)
+        timer.setInterval(300)
+        timer.timeout.connect(self._poll_recording)
+        timer.start()
+        self._recording_timer = timer
+
+    def _poll_recording(self) -> None:
+        recorder = self._recorder
+        if recorder is None:
+            return
+        error = recorder.error
+        if error:
+            self._fail_recording(error)
+
+    def _stop_recording_timer(self) -> None:
+        timer, self._recording_timer = self._recording_timer, None
+        if timer is not None:
+            timer.stop()
+            timer.deleteLater()
+
+    def _close_recording_control(self) -> None:
+        control, self._recording_control = self._recording_control, None
+        if control is not None:
+            control.close()
+
+    def _stop_recording(self) -> None:
+        if not self._recording_active:
+            return
+        self._stop_recording_timer()
+        self._close_recording_control()
+        recorder, self._recorder = self._recorder, None
+        self._recording_active = False
+        path = None
+        error = None
+        if recorder is not None:
+            try:
+                path = recorder.stop()
+            except RecordError as exc:
+                error = str(exc)
+        if error:
+            QMessageBox.warning(None, "snapflow", f"录屏保存失败：{error}")
+        elif path is not None:
+            self._notify_recording_saved(path)
         self._reset()
+
+    def _fail_recording(self, error: str) -> None:
+        if not self._recording_active:
+            return
+        log.warning("录屏失败：%s", error)
+        self._stop_recording_timer()
+        self._close_recording_control()
+        recorder, self._recorder = self._recorder, None
+        self._recording_active = False
+        if recorder is not None:
+            recorder.discard()
+        QMessageBox.warning(None, "snapflow", f"录屏失败：{error}")
+        self._reset()
+
+    def _discard_recording(self) -> None:
+        recorder, self._recorder = self._recorder, None
+        if recorder is not None:
+            recorder.discard()
+
+    def _notify_recording_saved(self, path: Path) -> None:
+        log.info("录屏已保存 %s", path)
+        if shutil.which("notify-send"):
+            try:
+                subprocess.Popen(  # noqa: S603 - 固定命令行
+                    ["notify-send", "-a", "snapflow", "录屏已保存", str(path)],
+                    stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
+            except OSError:
+                log.debug("notify-send 调用失败", exc_info=True)
 
     # ---- 快门闪光抑制 ----
 
@@ -273,7 +428,7 @@ class SnapflowApp(QObject):
         self._maybe_quit()
 
     def _maybe_quit(self) -> None:
-        if self.one_shot:
+        if self.one_shot and not self._recording_active:
             QApplication.quit()
 
     # ---- Portal 权限缓存 ----

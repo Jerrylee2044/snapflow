@@ -4,7 +4,9 @@ XRecord 直接从服务器的设备事件流里观察按键，不依赖被动 gr
 菜单、弹窗等客户端持有键盘 grab 时（例如按下菜单键弹出右键菜单）依然
 能收到快捷键。XRecord 不可用时退回 XGrabKey（会被活动 grab 挡住）。
 
-整个热键线程自己持有 X 连接，避免跨线程使用同一个 Display。
+监听放在守护线程里，用阻塞式 ``XRecordEnableContext``：Xlib 自己处理
+记录回复流，不会像异步模式那样因为内部缓冲而漏事件；线程自己打开并使用
+独立的 X 连接。
 
 Wayland 协议不允许客户端自行抓取全局按键，Wayland 下本模块不可用；
 请在桌面环境设置里把快捷键绑定到 ``snapflow capture``（见 README）。
@@ -17,8 +19,9 @@ import ctypes.util
 import logging
 import os
 import select
+import threading
 
-from PyQt6.QtCore import QObject, QThread, pyqtSignal
+from PyQt6.QtCore import QObject, pyqtSignal
 
 log = logging.getLogger(__name__)
 
@@ -147,41 +150,30 @@ def _load_xtst():
             ctypes.c_void_p, ctypes.c_int, ctypes.POINTER(ctypes.c_ulong),
             ctypes.c_int, ctypes.POINTER(ctypes.POINTER(_RecordRange)),
             ctypes.c_int]
-        xtst.XRecordEnableContextAsync.restype = ctypes.c_int
-        xtst.XRecordEnableContextAsync.argtypes = [
+        # 阻塞式：Xlib 负责读取并分发整条记录回复流
+        xtst.XRecordEnableContext.restype = ctypes.c_int
+        xtst.XRecordEnableContext.argtypes = [
             ctypes.c_void_p, ctypes.c_ulong, _RecordCallback, ctypes.c_void_p]
-        xtst.XRecordProcessReplies.restype = None
-        xtst.XRecordProcessReplies.argtypes = [ctypes.c_void_p]
         xtst.XRecordFreeData.restype = None
         xtst.XRecordFreeData.argtypes = [ctypes.POINTER(_InterceptData)]
-        xtst.XRecordDisableContext.restype = ctypes.c_int
-        xtst.XRecordDisableContext.argtypes = [ctypes.c_void_p,
-                                               ctypes.c_ulong]
-        xtst.XRecordFreeContext.restype = None
-        xtst.XRecordFreeContext.argtypes = [ctypes.c_void_p, ctypes.c_ulong]
         return xtst
     except (AttributeError, OSError):
         log.debug("libXtst 不可用，退回 XGrabKey", exc_info=True)
         return None
 
 
-class _HotkeyWorker(QThread):
-    """在独立线程里持有 X 连接，监听一个按键组合。"""
+class _HotkeyListener(threading.Thread):
+    """守护线程：用 XRecord（或 XGrabKey）监听一个按键组合。"""
 
-    triggered = pyqtSignal()
-
-    def __init__(self, key_name: str, modifiers: int, label: str,
-                 parent: QObject | None = None) -> None:
-        super().__init__(parent)
+    def __init__(self, key_name: str, modifiers: int, label: str, emit) -> None:
+        super().__init__(daemon=True, name="snapflow-hotkey")
         self._key_name = key_name
         self._modifiers = modifiers
         self._label = label
-        self._keycode = 0
+        self._emit = emit
+        self._stop_event = threading.Event()
         self._down = False
-        self._hit = False
-        self._mode = "none"
         self._xtst = None
-        # 必须持有回调引用，否则会被 GC 回收导致崩溃
         self._callback = None
 
     # ---- XRecord ----
@@ -206,7 +198,7 @@ class _HotkeyWorker(QThread):
             state = raw[28] | (raw[29] << 8)
             state &= ~(LOCK_MASK | MOD2_MASK)
             if state == self._modifiers:
-                self._hit = True
+                self._emit()
         finally:
             self._xtst.XRecordFreeData(data_ptr)
 
@@ -224,32 +216,9 @@ class _HotkeyWorker(QThread):
         return xtst.XRecordCreateContext(
             display, 0, clients, 1, ctypes.byref(record_range), 1)
 
-    def _run_record(self, x11, xtst, display, context: int) -> None:
-        self._mode = "record"
-        self._xtst = xtst
-        self._callback = _RecordCallback(self._on_record)
-        xtst.XRecordEnableContextAsync(
-            display, context, self._callback, None)
-        x11.XFlush(display)
-        fd = x11.XConnectionNumber(display)
-        try:
-            while not self.isInterruptionRequested():
-                ready, _, _ = select.select([fd], [], [], 0.2)
-                if not ready:
-                    continue
-                xtst.XRecordProcessReplies(display)
-                if self._hit:
-                    self._hit = False
-                    self.triggered.emit()
-        finally:
-            xtst.XRecordDisableContext(display, context)
-            xtst.XRecordFreeContext(display, context)
-            x11.XFlush(display)
-
     # ---- XGrabKey 回退 ----
 
     def _run_grab(self, x11, display, keycode: int) -> None:
-        self._mode = "grab"
         root = x11.XDefaultRootWindow(display)
         for extra in _GRAB_EXTRAS:
             x11.XGrabKey(display, keycode, self._modifiers | extra, root,
@@ -258,18 +227,19 @@ class _HotkeyWorker(QThread):
         x11.XSync(display, False)
         event = _XEvent()
         fd = x11.XConnectionNumber(display)
-        while not self.isInterruptionRequested():
+        while not self._stop_event.is_set():
             ready, _, _ = select.select([fd], [], [], 0.2)
             if not ready:
                 continue
-            while (not self.isInterruptionRequested()
-                    and x11.XPending(display)):
+            while not self._stop_event.is_set() and x11.XPending(display):
                 x11.XNextEvent(display, ctypes.byref(event))
                 if event.type == KEY_PRESS:
-                    self.triggered.emit()
+                    self._emit()
         for extra in _GRAB_EXTRAS:
             x11.XUngrabKey(display, keycode, self._modifiers | extra, root)
         x11.XSync(display, False)
+
+    # ---- 线程主体 ----
 
     def run(self) -> None:
         x11 = _load_x11()
@@ -277,6 +247,7 @@ class _HotkeyWorker(QThread):
         if not display:
             log.error("无法打开 X display，全局热键不可用")
             return
+        record_mode = False
         try:
             keysym = x11.XStringToKeysym(self._key_name.encode())
             keycode = x11.XKeysymToKeycode(display, keysym) if keysym else 0
@@ -288,21 +259,30 @@ class _HotkeyWorker(QThread):
             context = (self._create_record_context(xtst, display)
                        if xtst is not None else 0)
             if context:
+                record_mode = True
+                self._xtst = xtst
+                self._callback = _RecordCallback(self._on_record)
+                x11.XFlush(display)
                 log.info("已注册全局热键 %s（XRecord，菜单打开时同样有效）",
                          self._label)
-                self._run_record(x11, xtst, display, context)
+                # 阻塞直到上下文被禁用或连接断开；数据由 Xlib 自行分发
+                xtst.XRecordEnableContext(
+                    display, context, self._callback, None)
+                log.info("全局热键监听已结束：%s", self._label)
             else:
                 log.info("XRecord 不可用，退回 XGrabKey：%s", self._label)
                 self._run_grab(x11, display, keycode)
         finally:
-            # XRecord 连接不主动关闭：仍有记录数据未读完时 CloseDisplay 会阻塞，
-            # 交给进程退出回收。
-            if self._mode == "grab":
+            # 记录模式下连接仍可能被 Xlib 使用；交由进程退出回收
+            if not record_mode:
                 x11.XCloseDisplay(display)
+
+    def stop(self) -> None:
+        self._stop_event.set()
 
 
 class X11Hotkey(QObject):
-    """监听一个全局快捷键，触发时发出 ``triggered`` 信号（Qt 队列连接）。"""
+    """监听一个全局快捷键，触发时发出 ``triggered`` 信号。"""
 
     triggered = pyqtSignal()
 
@@ -326,9 +306,9 @@ class X11Hotkey(QObject):
         finally:
             x11.XCloseDisplay(display)
 
-        self._worker = _HotkeyWorker(key_name, modifiers, hotkey, self)
-        self._worker.triggered.connect(self.triggered)
-        self._worker.start()
+        self._listener = _HotkeyListener(
+            key_name, modifiers, hotkey, self.triggered.emit)
+        self._listener.start()
 
     @staticmethod
     def _parse(hotkey: str) -> tuple[int, str]:
@@ -339,13 +319,11 @@ class X11Hotkey(QObject):
         for part in parts[:-1]:
             mask = _MOD_MAP.get(part.lower())
             if mask is None:
-                raise RuntimeError(f"无法识别修饰键：{part}")
+                raise RuntimeError(f"无法识别修饰符：{part}")
             modifiers |= mask
         return modifiers, parts[-1]
 
     def stop(self) -> None:
-        worker = getattr(self, "_worker", None)
-        if worker is not None:
-            worker.requestInterruption()
-            worker.wait(1500)
-            self._worker = None
+        listener = getattr(self, "_listener", None)
+        if listener is not None:
+            listener.stop()

@@ -1,6 +1,7 @@
 """snapflow 冒烟测试：offscreen 平台下验证非交互路径。"""
 
 import os
+import subprocess
 import sys
 import tempfile
 import textwrap
@@ -9,7 +10,7 @@ from pathlib import Path
 os.environ.setdefault("QT_QPA_PLATFORM", "offscreen")
 sys.path.insert(0, os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
 
-from PyQt6.QtCore import QPoint, QPointF, QRectF, Qt
+from PyQt6.QtCore import QPoint, QPointF, QRect, QRectF, QSize, Qt
 from PyQt6.QtGui import QColor, QImage, QPainter
 from PyQt6.QtTest import QTest
 from PyQt6.QtWidgets import QApplication, QWidget
@@ -135,7 +136,13 @@ overlay.show()
 QTest.mousePress(overlay, Qt.MouseButton.LeftButton, pos=QPoint(40, 40))
 QTest.mouseMove(overlay, QPoint(300, 240))
 QTest.mouseRelease(overlay, Qt.MouseButton.LeftButton, pos=QPoint(300, 240))
-check("框选后进入标注模式", overlay._editing)
+check("框选后显示截屏/录屏菜单",
+      overlay._choosing_mode and overlay._mode_menu.isVisible())
+check("选模式前不进入标注",
+      not overlay._editing and not overlay._toolbar.isVisible())
+overlay._mode_screenshot_btn.click()
+check("点击截屏进入标注模式",
+      overlay._editing and not overlay._choosing_mode)
 check("工具条显示", overlay._toolbar.isVisible())
 
 # 默认矩形工具：选区内拖一个矩形标注
@@ -195,7 +202,7 @@ QTest.mousePress(overlay, Qt.MouseButton.LeftButton, pos=QPoint(10, 10))
 QTest.mouseMove(overlay, QPoint(90, 70))
 QTest.mouseRelease(overlay, Qt.MouseButton.LeftButton, pos=QPoint(90, 70))
 check("框外拖拽重新框选",
-      overlay._editing and len(overlay.annotations) == 0
+      overlay._choosing_mode and len(overlay.annotations) == 0
       and overlay._selection.width() > 10)
 
 # Esc 取消路径
@@ -213,7 +220,10 @@ ov2.show()
 QTest.mousePress(ov2, Qt.MouseButton.LeftButton, pos=QPoint(40, 40))
 QTest.mouseMove(ov2, QPoint(300, 240))
 QTest.mouseRelease(ov2, Qt.MouseButton.LeftButton, pos=QPoint(300, 240))
-check("新覆盖层框选", ov2._editing)
+check("新覆盖层框选后显示模式菜单",
+      ov2._choosing_mode and ov2._mode_menu.isVisible())
+ov2._mode_screenshot_btn.click()
+check("新覆盖层选择截屏", ov2._editing)
 QTest.keyClick(ov2, Qt.Key.Key_A)
 check("A 切换到箭头", ov2.tool == "arrow")
 QTest.keyClick(ov2, Qt.Key.Key_M)
@@ -247,6 +257,7 @@ try:
     QTest.mousePress(ov4, Qt.MouseButton.LeftButton, pos=QPoint(40, 40))
     QTest.mouseMove(ov4, QPoint(300, 240))
     QTest.mouseRelease(ov4, Qt.MouseButton.LeftButton, pos=QPoint(300, 240))
+    ov4._mode_screenshot_btn.click()
     QTest.mouseDClick(ov4, Qt.MouseButton.LeftButton, pos=QPoint(150, 150))
     check("双击选区内复制", len(copied) == 1 and len(finished) == 1)
 finally:
@@ -269,10 +280,151 @@ ov6.show()
 QTest.mousePress(ov6, Qt.MouseButton.LeftButton, pos=QPoint(40, 40))
 QTest.mouseMove(ov6, QPoint(300, 240))
 QTest.mouseRelease(ov6, Qt.MouseButton.LeftButton, pos=QPoint(300, 240))
+ov6._mode_screenshot_btn.click()
 saved = []
 ov6.save = lambda: saved.append(1)
 QTest.keyClick(ov6, Qt.Key.Key_S, modifier=Qt.KeyboardModifier.AltModifier)
 check("Alt+S 保存", len(saved) == 1)
+
+# 2c. 选区远离屏幕原点时标注不能被裁掉
+# 回归：render() 曾把 setClipRect 放在 translate 之后，裁剪区跟着平移，
+# 选区越靠右下、标注被裁得越多，看起来就像"标注根本没画上去"。
+def _is_red(image, x, y):
+    color = QColor(image.pixel(x, y))
+    return color.red() > 170 and color.green() < 110 and color.blue() < 110
+
+
+far_base = QImage(1400, 900, QImage.Format.Format_ARGB32)
+far_base.fill(QColor("#336699"))
+ov_far = CaptureOverlay(far_base, PluginRegistry())
+ov_far.resize(1400, 900)
+ov_far.show()
+QTest.mousePress(ov_far, Qt.MouseButton.LeftButton, pos=QPoint(600, 400))
+QTest.mouseMove(ov_far, QPoint(800, 600))
+QTest.mouseRelease(ov_far, Qt.MouseButton.LeftButton, pos=QPoint(1000, 800))
+ov_far._mode_screenshot_btn.click()
+QTest.mousePress(ov_far, Qt.MouseButton.LeftButton, pos=QPoint(700, 500))
+QTest.mouseMove(ov_far, QPoint(800, 600))
+QTest.mouseRelease(ov_far, Qt.MouseButton.LeftButton, pos=QPoint(900, 700))
+check("远端选区矩形标注入列", len(ov_far.annotations) == 1)
+
+# 选区 (600,400)-(1000,800)，标注 (700,500)-(900,700)
+# => 输出图内的四条边中点
+far_edges = ((200, 100), (300, 200), (200, 300), (100, 200))
+far_out = ov_far.render()
+check("远端选区：矩形四条边都渲染出来",
+      all(_is_red(far_out, x, y) for x, y in far_edges))
+
+far_copied = []
+overlay_mod.copy_image = lambda img: (far_copied.append(img), True)[1]
+try:
+    ov_far.copy_and_close()
+finally:
+    overlay_mod.copy_image = real_copy_image
+check("远端选区：Enter 复制带上标注",
+      len(far_copied) == 1
+      and all(_is_red(far_copied[0], x, y) for x, y in far_edges))
+
+# 2d. 选区菜单：录屏信号 / Enter 默认截屏
+ov_rec = CaptureOverlay(base.copy(), PluginRegistry())
+ov_rec.resize(400, 300)
+ov_rec.show()
+record_rects = []
+ov_rec.record_requested.connect(record_rects.append)
+QTest.mousePress(ov_rec, Qt.MouseButton.LeftButton, pos=QPoint(50, 50))
+QTest.mouseMove(ov_rec, QPoint(250, 200))
+QTest.mouseRelease(ov_rec, Qt.MouseButton.LeftButton, pos=QPoint(250, 200))
+check("录屏前显示模式菜单",
+      ov_rec._choosing_mode and ov_rec._mode_menu.isVisible())
+ov_rec._mode_record_btn.click()
+check("点击录屏发出选区",
+      len(record_rects) == 1 and record_rects[0].width() == 200
+      and record_rects[0].height() == 150
+      and not ov_rec._editing and not ov_rec._choosing_mode)
+
+ov_enter = CaptureOverlay(base.copy(), PluginRegistry())
+ov_enter.resize(400, 300)
+ov_enter.show()
+QTest.mousePress(ov_enter, Qt.MouseButton.LeftButton, pos=QPoint(40, 40))
+QTest.mouseMove(ov_enter, QPoint(200, 160))
+QTest.mouseRelease(ov_enter, Qt.MouseButton.LeftButton, pos=QPoint(200, 160))
+QTest.keyClick(ov_enter, Qt.Key.Key_Return)
+check("模式菜单 Enter 进入截屏标注",
+      ov_enter._editing and ov_enter._toolbar.isVisible())
+
+# 2e. 选区逻辑坐标 -> 整屏截图像素坐标（多屏 + HiDPI 缩放）
+from snapflow.app import selection_to_pixel_rect
+
+px_left = selection_to_pixel_rect(
+    QRect(0, 0, 400, 400), QRect(0, 0, 800, 400),
+    QRect(100, 100, 200, 100), QSize(1000, 500))
+check("主屏选区换算像素",
+      px_left == QRect(125, 125, 250, 125))
+px_right = selection_to_pixel_rect(
+    QRect(400, 0, 400, 400), QRect(0, 0, 800, 400),
+    QRect(20, 20, 100, 80), QSize(1000, 500))
+check("副屏选区换算像素",
+      px_right == QRect(525, 25, 125, 100))
+
+# 2f. 录屏编码：合成帧走真实 GStreamer/ffmpeg 编码，产出非空 WebM
+import shutil as _shutil
+import time as _time
+from snapflow.recording import Recorder, RecordError
+
+if _shutil.which("gst-launch-1.0") or _shutil.which("ffmpeg"):
+    class _FakeGrabber:
+        pixel_format = "BGRA"
+        ffmpeg_pix_fmt = "bgra"
+
+        def grab(self):
+            return bytes([50, 100, 200, 255]) * (64 * 48)
+
+        def close(self):
+            pass
+
+    with tempfile.TemporaryDirectory() as d:
+        rec = Recorder(QRect(0, 0, 64, 48), fps=10,
+                       output_dir=Path(d), grabber=_FakeGrabber())
+        rec.start()
+        _time.sleep(0.35)
+        rec_out = rec.stop()
+        check("录屏编码产出 WebM 文件",
+              rec_out.is_file() and rec_out.stat().st_size > 0
+              and rec_out.suffix == ".webm")
+        check("录屏帧数合理", rec.frame_count >= 2)
+        check("录屏时长约等于实际", rec.elapsed >= 0.3)
+        if _shutil.which("gst-discoverer-1.0"):
+            probe = subprocess.run(
+                ["gst-discoverer-1.0", str(rec_out)],
+                capture_output=True, text=True, timeout=15).stdout
+            check("WebM 元数据含时长与帧率",
+                  "99:99" not in probe and "Frame rate: 10/1" in probe)
+
+        # 丢弃会话：不留下文件
+        rec2 = Recorder(QRect(0, 0, 64, 48), fps=10,
+                        output_dir=Path(d), grabber=_FakeGrabber())
+        rec2.start()
+        _time.sleep(0.1)
+        rec2.output.unlink(missing_ok=True) if rec2.output else None
+        rec2.discard()
+        check("丢弃录屏删除文件",
+              rec2.output is None or not rec2.output.exists())
+else:
+    print("SKIP 未找到 gst-launch-1.0 / ffmpeg，跳过录屏编码测试")
+
+# 2g. 录屏悬浮控制条：计时格式与停止信号
+from snapflow.ui import RecordingControl
+
+ctrl = RecordingControl(started_at=_time.monotonic() - 65)
+check("录屏控制条计时格式",
+      ctrl.format_time(65) == "01:05"
+      and ctrl._time_label.text() == "01:05")
+stops = []
+ctrl.stop_requested.connect(lambda: stops.append(1))
+QTest.keyClick(ctrl, Qt.Key.Key_Escape)
+check("录屏控制条 Esc 停止", len(stops) == 1)
+ctrl._timer.stop()
+ctrl.close()
 
 # 3. 插件钩子：加载临时插件目录
 with tempfile.TemporaryDirectory() as d:

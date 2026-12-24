@@ -13,6 +13,10 @@ CONFIG_PATH = Path.home() / ".config" / "snapflow" / "config.json"
 DEFAULTS = {
     # 截图瞬间临时关闭 GNOME 系统动画：跳过快门闪光和窗口打开动画
     "suppress_shutter_flash": True,
+    # 录屏保存目录；留空使用 ~/Videos/录屏
+    "record_dir": "",
+    # 录屏帧率
+    "record_fps": 15,
 }
 
 

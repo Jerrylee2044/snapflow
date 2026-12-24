@@ -3,19 +3,25 @@
 [![License: MIT](https://img.shields.io/badge/License-MIT-blue.svg)](LICENSE)
 [![Release](https://img.shields.io/github/v/release/Jerrylee2044/snapflow)](https://github.com/Jerrylee2044/snapflow/releases)
 
-Ubuntu 桌面截图工具：**X11 优先（mss），Wayland 经 XDG Portal / grim 兜底**。
+Ubuntu 桌面截图与录屏工具：**X11 优先（mss），Wayland 经 XDG Portal / grim 兜底**。
 
-微信式单层交互——拖拽框选后工具条直接出现在选区旁，矩形、箭头、文字、马赛克
-标注都在同一个覆盖层内完成，没有独立的编辑窗口。回车即复制，无需再多点一步。
+微信式单层交互——拖拽框选后先弹出「截屏 / 录屏」菜单：截屏进入选区旁的内联
+标注工具条（矩形、箭头、文字、马赛克），录屏则把选区录成 WebM。都在同一个
+覆盖层流程内完成，没有独立的编辑窗口。
 
 ```
-Alt+A（可自定义） → 拖拽框选 → 标注 → Enter 复制 / Ctrl+Enter 保存
+Alt+A（可自定义） → 拖拽框选 → 选择 截屏 / 录屏
+  截屏 → 标注 → Enter 复制 / Ctrl+Enter 保存
+  录屏 → 选区实时录制 → 悬浮条停止
 ```
 
 ## 特性
 
-- **单层交互**：框选与标注一体，选区旁内联工具条（矩形 / 箭头 / 文字 / 马赛克，
-  6 色预选，撤销），不打断视线、没有中间窗口
+- **单层交互**：框选后弹出「截屏 / 录屏」菜单；截屏与标注一体，选区旁内联
+  工具条（矩形 / 箭头 / 文字 / 马赛克，6 色预选，撤销），不打断视线、没有中间窗口
+- **区域录屏**：框选后选「录屏」即可实时录制选区为 WebM（VP8，默认 15 fps，
+  保存到 `~/Videos/录屏/`）；悬浮控制条显示计时与停止按钮，录制中再按 `Alt+A`
+  或 `Esc` 也会停止并保存
 - **顺手操作**：R / A / T / M 切工具、右键取消、双击选区内直接复制、
   拖角随时改选区，文字框 Esc 放弃输入
 - **即时响应**：截图先预缩放缓存，拖动选区时只重绘变化区域，
@@ -38,7 +44,7 @@ Alt+A（可自定义） → 拖拽框选 → 标注 → Enter 复制 / Ctrl+Ente
 `snapflow_x.y.z-1_all.deb`：
 
 ```bash
-sudo apt install ./snapflow_0.1.9-1_all.deb   # 自动处理依赖
+sudo apt install ./snapflow_0.2.0-1_all.deb   # 自动处理依赖
 ```
 
 安装后 `snapflow` 命令可用，应用菜单中也能找到 Snapflow 图标。
@@ -46,7 +52,8 @@ sudo apt install ./snapflow_0.1.9-1_all.deb   # 自动处理依赖
 ### 从源码运行
 
 ```bash
-sudo apt install python3-pyqt6 python3-dbus-next python3-pip grim wl-clipboard xclip
+sudo apt install python3-pyqt6 python3-dbus-next python3-pip grim wl-clipboard xclip \
+  gstreamer1.0-tools gstreamer1.0-plugins-base gstreamer1.0-plugins-good
 pip install --user mss        # mss 不在 apt 源中；遇 PEP 668 报错加 --break-system-packages
 
 git clone https://github.com/Jerrylee2044/snapflow.git && cd snapflow
@@ -71,9 +78,13 @@ python3 -m snapflow capture   # 源码方式运行
 
 | 操作 | 说明 |
 | --- | --- |
-| 拖拽 | 框选截图区域，松手后选区旁出现工具条 |
+| 拖拽 | 框选区域，松手后选区旁出现「截屏 / 录屏」菜单 |
+| **Enter**（菜单） | 选择截屏，进入标注工具条 |
+| 菜单「录屏」 | 开始录制选区，显示悬浮计时/停止控制条 |
+| 录制中「停止」/ Esc | 停止并保存 WebM 到 `~/Videos/录屏/` |
+| 录制中再按 Alt+A | 停止并保存（再次触发快捷键） |
 | 拖拽选区边框/角 | 调整选区大小（8 个手柄，标注保留） |
-| 在选区外拖拽 | 重新框选（清空已有标注） |
+| 在选区外拖拽 | 重新框选（清空已有标注并重新弹出模式菜单） |
 | 工具条 | 矩形 / 箭头 / 文字 / 马赛克，6 色预选，撤销、保存、完成 |
 | **R / A / T / M** | 切换到矩形 / 箭头 / 文字 / 马赛克 |
 | 文字工具 | 点击选区后直接输入，回车确认；Esc 放弃本次输入 |
@@ -84,7 +95,30 @@ python3 -m snapflow capture   # 源码方式运行
 | Ctrl+Z | 撤销上一笔标注 |
 | 双击选区内 | 直接复制到剪贴板并退出 |
 | 工具条"完成" / "保存" | 等同 Enter / Ctrl+Enter |
-| 右键 / Esc | 取消截图 |
+| 右键 / Esc | 取消截图（菜单未选择时关闭菜单并取消） |
+
+### 录屏
+
+框选后在菜单点「录屏」，选区立即开始录制，同时屏幕角落出现悬浮控制条
+（红点闪烁、计时、停止按钮）。默认输出 `~/Videos/录屏/snapflow_YYYYmmdd_HHMMSS.webm`
+（VP8 + WebM），停止时弹出桌面通知告知保存路径。
+
+编码优先使用 `gst-launch-1.0`（GStreamer，`vp8enc + webmmux`），没有时
+退回 `ffmpeg`（`libvpx`）。两者都不可用时会提示安装：
+
+```bash
+sudo apt install gstreamer1.0-tools gstreamer1.0-plugins-base gstreamer1.0-plugins-good
+# 或 sudo apt install ffmpeg
+```
+
+录屏参数可在 `~/.config/snapflow/config.json` 调整：
+
+```jsonc
+{
+  "record_dir": "~/Videos/录屏",  // 保存目录，留空用默认
+  "record_fps": 15                // 帧率
+}
+```
 
 ### 绑定全局快捷键
 
@@ -193,9 +227,11 @@ PLUGIN = MyPlugin()
 snapflow/
 ├── backends/          # 截图后端：portal.py（dbus-next）、wayland_grim.py、x11_mss.py
 │   └── __init__.py    # 候选链与降级策略
-├── ui/overlay.py      # 全屏覆盖层：框选 + 内联工具条 + 标注渲染
+├── ui/overlay.py      # 全屏覆盖层：框选 + 截屏/录屏菜单 + 标注工具条
+├── ui/recording_bar.py # 录屏悬浮控制条（计时 / 停止）
 ├── annotations.py     # 矩形 / 箭头 / 文字 / 马赛克的图元与绘制
-├── app.py             # 流程控制器：抓屏 → 覆盖层 → 复制/保存
+├── recording.py       # 选区录屏：mss 抓帧 → GStreamer/ffmpeg 编码 WebM
+├── app.py             # 流程控制器：抓屏 → 覆盖层 → 复制/保存 / 录屏
 ├── clipboard.py       # wl-copy / xclip / Qt 三级兜底
 ├── hotkey.py          # X11 全局热键（ctypes 直调 XGrabKey）
 ├── ipc.py             # 常驻 daemon 的本地 socket 触发器（快捷键 → daemon）
@@ -227,8 +263,9 @@ QT_QPA_PLATFORM=offscreen python3 test/smoke_test.py
 ```
 
 冒烟测试覆盖：候选链顺序、Portal mock（请求路径 / Response 信号 /
-file:// URI 解码）、覆盖层的框选与三类标注、马赛克像素验证、
+file:// URI 解码）、覆盖层的框选与截屏/录屏菜单、三类标注、马赛克像素验证、
 工具快捷键 / 右键取消 / 双击复制 / 文字框 Esc、缓存渲染像素校验、
+选区像素坐标换算、录屏编码输出 WebM 与时长/帧率元数据、录屏控制条、
 插件钩子、Wayland 热键拒绝。
 
 ## 多显示器
@@ -243,6 +280,8 @@ file:// URI 解码）、覆盖层的框选与三类标注、马赛克像素验�
 
 ## 已知限制
 
+- 录屏无音频，也不含鼠标指针（mss 抓帧）；默认 15 fps，高帧率可在配置中调整
+- Wayland 下录屏走截图后端逐帧抓取，portal 帧率较低；高帧率录屏建议 X11
 - 文字标注暂不支持选中后二次编辑，Ctrl+Z 可回退
 - Wayland 下每块屏幕各有一个全屏覆盖层，但窗口落到哪块屏由合成器决定
   （Qt/Wayland 不允许应用自由定位窗口）；X11 多屏正常

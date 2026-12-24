@@ -1,5 +1,6 @@
 """ui 包。"""
 
 from .overlay import CaptureOverlay
+from .recording_bar import RecordingControl
 
-__all__ = ["CaptureOverlay"]
+__all__ = ["CaptureOverlay", "RecordingControl"]
