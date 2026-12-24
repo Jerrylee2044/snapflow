@@ -32,6 +32,9 @@ from ..annotations import (
 from ..clipboard import copy_image
 from ..plugins import PluginRegistry
 from ..recording import DEFAULT_RECORD_DIR, RESOLUTION_PRESETS, fit_output_size
+from .style import (
+    BUTTON_QSS, COMBO_QSS, DANGER, DANGER_HOVER, HINT_QSS, MUTED, PANEL_QSS,
+)
 
 log = logging.getLogger(__name__)
 
@@ -149,13 +152,9 @@ class CaptureOverlay(QWidget):
 
     def _build_toolbar(self) -> QFrame:
         bar = QFrame(self)
+        bar.setObjectName("annotBar")
         bar.setStyleSheet(
-            "QFrame { background: rgba(30,30,30,230); border-radius: 6px; }"
-            "QPushButton { color: white; background: transparent;"
-            "  border: none; padding: 4px 8px; font-size: 13px; }"
-            "QPushButton:hover { background: rgba(255,255,255,40); }"
-            "QPushButton[active=\"true\"] { background: #0a84ff;"
-            "  border-radius: 4px; }")
+            f"QFrame#annotBar {{ {PANEL_QSS} }}" + BUTTON_QSS)
         layout = QHBoxLayout(bar)
         layout.setContentsMargins(8, 4, 8, 4)
         layout.setSpacing(2)
@@ -180,7 +179,7 @@ class CaptureOverlay(QWidget):
             swatch.setFocusPolicy(Qt.FocusPolicy.NoFocus)
             swatch.setCursor(Qt.CursorShape.PointingHandCursor)
             swatch.setStyleSheet(
-                f"background: {hexcolor}; border: 1px solid #888;"
+                f"background: {hexcolor}; border: 1px solid #5f6368;"
                 "border-radius: 9px; padding: 0;")
             swatch.clicked.connect(
                 lambda _=False, c=hexcolor: self._set_color(c))
@@ -210,7 +209,7 @@ class CaptureOverlay(QWidget):
         layout.addWidget(ok_btn)
 
         hint = QLabel("Enter 复制 · Alt+S 保存")
-        hint.setStyleSheet("color: #aaa; font-size: 11px; padding-left: 6px;")
+        hint.setStyleSheet(HINT_QSS)
         layout.addWidget(hint)
 
         bar.adjustSize()
@@ -220,15 +219,15 @@ class CaptureOverlay(QWidget):
         bar = QFrame(self)
         bar.setObjectName("modeMenu")
         bar.setStyleSheet(
-            "QFrame#modeMenu { background: rgba(30,30,30,235); border-radius: 6px; }"
-            "QPushButton { color: white; background: transparent;"
-            "  border: none; padding: 6px 16px; font-size: 13px;"
-            "  border-radius: 4px; }"
-            "QPushButton:hover { background: rgba(255,255,255,45); }"
-            "QPushButton#modeScreenshot[active=\"true\"] { background: #0a84ff; }"
-            "QPushButton#modeRecord { background: rgba(255,59,48,110); }"
-            "QPushButton#modeRecord[active=\"true\"] { background: #ff3b30; }"
-            "QPushButton#modeRecord:hover { background: #ff5a4f; }")
+            f"QFrame#modeMenu {{ {PANEL_QSS} }}"
+            + BUTTON_QSS
+            + "QPushButton#modeScreenshot[active=\"true\"]"
+              " { background: #0a84ff; color: white; }"
+            + f"QPushButton#modeRecord {{ color: #ff8a82; }}"
+            + f"QPushButton#modeRecord:hover {{ background: {DANGER_HOVER};"
+              " color: white; }"
+            + f"QPushButton#modeRecord[active=\"true\"]"
+              f" {{ background: {DANGER}; color: white; }}")
         layout = QHBoxLayout(bar)
         layout.setContentsMargins(8, 5, 8, 5)
         layout.setSpacing(4)
@@ -258,19 +257,14 @@ class CaptureOverlay(QWidget):
         bar = QFrame(self)
         bar.setObjectName("recordBar")
         bar.setStyleSheet(
-            "QFrame#recordBar { background: rgba(30,30,30,235); border-radius: 6px; }"
-            "QPushButton { color: white; background: transparent;"
-            "  border: none; padding: 5px 10px; font-size: 13px;"
-            "  border-radius: 4px; }"
-            "QPushButton:hover { background: rgba(255,255,255,40); }"
-            "QPushButton#startRecord { background: #ff3b30; }"
-            "QPushButton#startRecord:hover { background: #ff5a4f; }"
-            "QLabel { color: #bbb; font-size: 12px; }"
-            "QComboBox { color: white; background: rgba(255,255,255,30);"
-            "  border: 1px solid #666; border-radius: 4px;"
-            "  padding: 2px 6px; font-size: 12px; }"
-            "QComboBox QAbstractItemView { background: #2a2a2a; color: white;"
-            "  selection-background-color: #0a84ff; }")
+            f"QFrame#recordBar {{ {PANEL_QSS} }}"
+            + BUTTON_QSS
+            + f"QPushButton#startRecord {{ background: {DANGER};"
+              " color: white; font-weight: 600; }"
+            + f"QPushButton#startRecord:hover {{ background: {DANGER_HOVER}; }}"
+            + f"QLabel {{ color: {MUTED}; font-size: 12px;"
+              " background: transparent; border: none; }"
+            + COMBO_QSS)
         layout = QHBoxLayout(bar)
         layout.setContentsMargins(8, 5, 8, 5)
         layout.setSpacing(4)
@@ -302,7 +296,7 @@ class CaptureOverlay(QWidget):
         layout.addWidget(self._resolution_combo)
 
         hint = QLabel("Enter 开始 · Esc 取消")
-        hint.setStyleSheet("color: #aaa; font-size: 11px; padding-left: 6px;")
+        hint.setStyleSheet(HINT_QSS)
         layout.addWidget(hint)
 
         bar.adjustSize()

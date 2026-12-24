@@ -10,6 +10,11 @@ from PyQt6.QtWidgets import (
     QFrame, QHBoxLayout, QLabel, QPushButton, QVBoxLayout, QWidget,
 )
 
+from .style import (
+    BUTTON_RADIUS, DANGER, DANGER_HOVER, MUTED, NEUTRAL_BTN_BG,
+    NEUTRAL_BTN_HOVER, PANEL_QSS, TEXT,
+)
+
 
 class RecordingControl(QWidget):
     stop_requested = pyqtSignal()
@@ -36,17 +41,20 @@ class RecordingControl(QWidget):
         bar = QFrame(self)
         bar.setObjectName("recordBar")
         bar.setStyleSheet(
-            "QFrame#recordBar { background: rgba(30,30,30,240);"
-            "  border: 1px solid rgba(255,255,255,45); border-radius: 8px; }"
-            "QLabel { color: #ddd; font-size: 12px; background: transparent; }"
-            "QLabel#recordTime { color: white; font-size: 13px; font-weight: 600; }"
-            "QLabel#recordInfo { color: #bbb; font-size: 11px; }"
-            "QPushButton { color: white; background: #454545; border: none;"
-            "  border-radius: 4px; padding: 4px 10px; font-size: 12px; }"
-            "QPushButton:hover { background: #5a5a5a; }"
-            "QPushButton#stopBtn { background: #ff3b30; }"
-            "QPushButton#stopBtn:hover { background: #ff5a4f; }"
-            "QPushButton:disabled { background: #555; color: #aaa; }")
+            f"QFrame#recordBar {{ {PANEL_QSS} }}"
+            f"QLabel {{ color: {MUTED}; font-size: 12px;"
+            " background: transparent; border: none; }"
+            f"QLabel#recordTime {{ color: {TEXT}; font-size: 13px;"
+            " font-weight: 600; }"
+            f"QLabel#recordInfo {{ color: {MUTED}; font-size: 11px; }}"
+            f"QPushButton {{ color: {TEXT}; background: {NEUTRAL_BTN_BG};"
+            "  border: none;"
+            f"  border-radius: {BUTTON_RADIUS}px; padding: 5px 10px;"
+            "  font-size: 12px; }"
+            f"QPushButton:hover {{ background: {NEUTRAL_BTN_HOVER}; }}"
+            f"QPushButton#stopBtn {{ background: {DANGER}; }}"
+            f"QPushButton#stopBtn:hover {{ background: {DANGER_HOVER}; }}"
+            "QPushButton:disabled { background: #2a2d31; color: #6b7075; }")
         outer.addWidget(bar)
 
         layout = QHBoxLayout(bar)
@@ -91,7 +99,7 @@ class RecordingControl(QWidget):
         self._tick()
 
     def _set_dot(self, on: bool) -> None:
-        color = "#ff3b30" if on else "#7a1e18"
+        color = DANGER if on else "#5f6368"
         self._dot.setStyleSheet(
             f"background: {color}; border-radius: 5px;")
 
@@ -116,7 +124,7 @@ class RecordingControl(QWidget):
         self._time_label.setText(self.format_time(elapsed))
         if self._paused:
             self._dot.setStyleSheet(
-                "background: #888; border-radius: 5px;")
+                "background: #5f6368; border-radius: 5px;")
         else:
             self._set_dot(int(elapsed * 2) % 2 == 0)
 
@@ -212,5 +220,5 @@ class RecordingFrame(QWidget):
 
     def paintEvent(self, event) -> None:
         painter = QPainter(self)
-        painter.fillRect(self.rect(), QColor("#ff3b30"))
+        painter.fillRect(self.rect(), QColor(DANGER))
         painter.end()
