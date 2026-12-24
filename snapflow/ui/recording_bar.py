@@ -5,7 +5,7 @@ from __future__ import annotations
 import time
 
 from PyQt6.QtCore import QRect, Qt, QTimer, pyqtSignal
-from PyQt6.QtGui import QScreen
+from PyQt6.QtGui import QColor, QPainter, QRegion, QScreen
 from PyQt6.QtWidgets import (
     QFrame, QHBoxLayout, QLabel, QPushButton, QVBoxLayout, QWidget,
 )
@@ -129,3 +129,36 @@ class RecordingControl(QWidget):
         self.raise_()
         self.activateWindow()
         self.setFocus()
+
+
+class RecordingFrame(QWidget):
+    """录制期间显示选区边界：点击穿透，框线画在选区外侧避免被录进去。"""
+
+    BORDER = 3
+
+    def __init__(self, global_rect: QRect) -> None:
+        super().__init__(
+            None,
+            Qt.WindowType.FramelessWindowHint
+            | Qt.WindowType.WindowStaysOnTopHint
+            | Qt.WindowType.Tool
+            | Qt.WindowType.WindowTransparentForInput,
+        )
+        self.setAttribute(Qt.WidgetAttribute.WA_TranslucentBackground)
+        self.setAttribute(Qt.WidgetAttribute.WA_TransparentForMouseEvents)
+        self.setAttribute(Qt.WidgetAttribute.WA_ShowWithoutActivating)
+        self.setAttribute(Qt.WidgetAttribute.WA_DeleteOnClose)
+        self.setWindowTitle("Snapflow 录屏选区")
+        self._selection = QRect(global_rect)
+        b = self.BORDER
+        self.setGeometry(global_rect.adjusted(-b, -b, b, b))
+        # 用窗口 mask 只保留选区外侧的边框环，无需合成器也能透出中间画面
+        outer = QRegion(self.rect())
+        inner = QRect(b, b, max(0, self.width() - 2 * b),
+                      max(0, self.height() - 2 * b))
+        self.setMask(outer.subtracted(QRegion(inner)))
+
+    def paintEvent(self, event) -> None:
+        painter = QPainter(self)
+        painter.fillRect(self.rect(), QColor("#ff3b30"))
+        painter.end()

@@ -144,6 +144,9 @@ overlay._mode_screenshot_btn.click()
 check("点击截屏进入标注模式",
       overlay._editing and not overlay._choosing_mode)
 check("工具条显示", overlay._toolbar.isVisible())
+check("工具条常驻截屏/录屏切换",
+      overlay._toolbar_screenshot_btn.isVisible()
+      and overlay._toolbar_record_btn.isVisible())
 
 # 默认矩形工具：选区内拖一个矩形标注
 QTest.mousePress(overlay, Qt.MouseButton.LeftButton, pos=QPoint(60, 60))
@@ -352,6 +355,23 @@ QTest.keyClick(ov_enter, Qt.Key.Key_Return)
 check("模式菜单 Enter 进入截屏标注",
       ov_enter._editing and ov_enter._toolbar.isVisible())
 
+# 2d-2. 已选截屏后仍可改选录屏（选区保留）
+ov_switch = CaptureOverlay(base.copy(), PluginRegistry())
+ov_switch.resize(400, 300)
+ov_switch.show()
+QTest.mousePress(ov_switch, Qt.MouseButton.LeftButton, pos=QPoint(40, 40))
+QTest.mouseMove(ov_switch, QPoint(240, 180))
+QTest.mouseRelease(ov_switch, Qt.MouseButton.LeftButton, pos=QPoint(240, 180))
+ov_switch._mode_screenshot_btn.click()
+switch_rects = []
+ov_switch.record_requested.connect(switch_rects.append)
+check("截屏后选区仍保留",
+      ov_switch._editing and not ov_switch._selection.isEmpty())
+ov_switch._toolbar_record_btn.click()
+check("截屏后可返回并选择录屏",
+      len(switch_rects) == 1 and switch_rects[0].width() == 200
+      and switch_rects[0].height() == 140)
+
 # 2e. 选区逻辑坐标 -> 整屏截图像素坐标（多屏 + HiDPI 缩放）
 from snapflow.app import selection_to_pixel_rect
 
@@ -411,6 +431,23 @@ if _shutil.which("gst-launch-1.0") or _shutil.which("ffmpeg"):
               rec2.output is None or not rec2.output.exists())
 else:
     print("SKIP 未找到 gst-launch-1.0 / ffmpeg，跳过录屏编码测试")
+
+# 2f-2. 录制期间选区边界框：外扩边框、中间镂空、点击穿透
+from snapflow.ui import RecordingControl, RecordingFrame
+
+frame = RecordingFrame(QRect(100, 100, 200, 150))
+frame_mask = frame.mask()
+check("录屏边界框外扩到选区外侧",
+      frame.geometry() == QRect(97, 97, 206, 156))
+check("录屏边界框中间镂空",
+      frame_mask.contains(QPoint(1, 1))
+      and not frame_mask.contains(QPoint(103, 78)))
+check("录屏边界框点击穿透",
+      bool(frame.windowFlags()
+           & Qt.WindowType.WindowTransparentForInput)
+      and frame.testAttribute(
+          Qt.WidgetAttribute.WA_TransparentForMouseEvents))
+frame.close()
 
 # 2g. 录屏悬浮控制条：计时格式与停止信号
 from snapflow.ui import RecordingControl

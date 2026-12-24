@@ -20,7 +20,7 @@ from .backends.base import CaptureCancelled, CaptureError, ScreenBackend
 from . import config
 from .plugins import PluginRegistry
 from .recording import Recorder, RecordError
-from .ui import CaptureOverlay, RecordingControl
+from .ui import CaptureOverlay, RecordingControl, RecordingFrame
 
 log = logging.getLogger(__name__)
 
@@ -112,6 +112,7 @@ class SnapflowApp(QObject):
         self._recording_active = False
         self._recorder: Recorder | None = None
         self._recording_control: RecordingControl | None = None
+        self._recording_frame: RecordingFrame | None = None
         self._recording_timer: QTimer | None = None
         atexit.register(self._restore_pending_animations)
         atexit.register(self._discard_recording)
@@ -237,6 +238,9 @@ class SnapflowApp(QObject):
             return
 
         self._recorder = recorder
+        frame = RecordingFrame(global_rect)
+        self._recording_frame = frame
+        frame.show()
         control = RecordingControl(started_at=time.monotonic())
         control.place_near(global_rect, screen)
         control.stop_requested.connect(self._stop_recording)
@@ -268,11 +272,17 @@ class SnapflowApp(QObject):
         if control is not None:
             control.close()
 
+    def _close_recording_frame(self) -> None:
+        frame, self._recording_frame = self._recording_frame, None
+        if frame is not None:
+            frame.close()
+
     def _stop_recording(self) -> None:
         if not self._recording_active:
             return
         self._stop_recording_timer()
         self._close_recording_control()
+        self._close_recording_frame()
         recorder, self._recorder = self._recorder, None
         self._recording_active = False
         path = None
@@ -294,6 +304,7 @@ class SnapflowApp(QObject):
         log.warning("录屏失败：%s", error)
         self._stop_recording_timer()
         self._close_recording_control()
+        self._close_recording_frame()
         recorder, self._recorder = self._recorder, None
         self._recording_active = False
         if recorder is not None:
@@ -302,6 +313,7 @@ class SnapflowApp(QObject):
         self._reset()
 
     def _discard_recording(self) -> None:
+        self._close_recording_frame()
         recorder, self._recorder = self._recorder, None
         if recorder is not None:
             recorder.discard()

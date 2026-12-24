@@ -147,10 +147,32 @@ class CaptureOverlay(QWidget):
             "  border: none; padding: 4px 8px; font-size: 13px; }"
             "QPushButton:hover { background: rgba(255,255,255,40); }"
             "QPushButton[active=\"true\"] { background: #0a84ff;"
-            "  border-radius: 4px; }")
+            "  border-radius: 4px; }"
+            "QPushButton[record=\"true\"] { background: #ff3b30;"
+            "  border-radius: 4px; }"
+            "QPushButton[record=\"true\"]:hover { background: #ff5a4f; }")
         layout = QHBoxLayout(bar)
         layout.setContentsMargins(8, 4, 8, 4)
         layout.setSpacing(2)
+
+        # 模式切换常驻在工具条最左侧：截屏后可随时改选录屏
+        self._toolbar_screenshot_btn = QPushButton("截屏")
+        self._toolbar_screenshot_btn.setProperty("active", "true")
+        self._toolbar_screenshot_btn.setFocusPolicy(Qt.FocusPolicy.NoFocus)
+        self._toolbar_screenshot_btn.setCursor(
+            Qt.CursorShape.PointingHandCursor)
+        self._toolbar_screenshot_btn.setToolTip("当前为截屏标注模式")
+        self._toolbar_screenshot_btn.clicked.connect(self._choose_screenshot)
+        layout.addWidget(self._toolbar_screenshot_btn)
+
+        self._toolbar_record_btn = QPushButton("● 录屏")
+        self._toolbar_record_btn.setProperty("record", "true")
+        self._toolbar_record_btn.setFocusPolicy(Qt.FocusPolicy.NoFocus)
+        self._toolbar_record_btn.setCursor(Qt.CursorShape.PointingHandCursor)
+        self._toolbar_record_btn.setToolTip("改为录制所选区域")
+        self._toolbar_record_btn.clicked.connect(self._choose_record)
+        layout.addWidget(self._toolbar_record_btn)
+        layout.addSpacing(6)
 
         self._tool_buttons: dict[str, QPushButton] = {}
         for tool, label in TOOLS:
@@ -270,7 +292,10 @@ class CaptureOverlay(QWidget):
             self._mode_menu.hide()
 
     def _choose_screenshot(self) -> None:
-        if not self._choosing_mode:
+        if self._selection.isEmpty():
+            return
+        if self._editing:
+            self.setFocus()
             return
         self._hide_mode_menu()
         self._editing = True
@@ -280,8 +305,9 @@ class CaptureOverlay(QWidget):
         self.update()
 
     def _choose_record(self) -> None:
-        if not self._choosing_mode:
+        if self._selection.isEmpty():
             return
+        self._commit_text_edit()
         self._hide_mode_menu()
         self._claim()
         self.record_requested.emit(self._selection.toAlignedRect())
@@ -712,7 +738,7 @@ class CaptureOverlay(QWidget):
         ctrl = bool(mods & Qt.KeyboardModifier.ControlModifier)
         alt = bool(mods & Qt.KeyboardModifier.AltModifier)
         self._claim()
-        if self._choosing_mode:
+        if self._choosing_mode and not self._editing:
             if key in (Qt.Key.Key_Return, Qt.Key.Key_Enter):
                 self._choose_screenshot()
             elif key == Qt.Key.Key_Escape:
