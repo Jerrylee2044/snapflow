@@ -347,9 +347,10 @@ QTest.mouseRelease(ov_rec, Qt.MouseButton.LeftButton, pos=QPoint(250, 200))
 check("录屏模式框选后显示准备条",
       ov_rec._record_setup and ov_rec._record_bar.isVisible()
       and not ov_rec._editing and not ov_rec._toolbar.isVisible())
-check("准备条包含开始/目录/分辨率",
+check("准备条包含开始/位置/分辨率",
       ov_rec._record_start_btn.isVisible()
       and ov_rec._record_dir_btn.isVisible()
+      and ov_rec._record_dir_btn.text() == "位置"
       and ov_rec._resolution_combo.count() == 4)
 ov_rec._resolution_combo.setCurrentText("720p")
 ov_rec._record_start_btn.click()

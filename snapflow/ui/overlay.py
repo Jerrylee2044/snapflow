@@ -305,12 +305,9 @@ class CaptureOverlay(QWidget):
     def _update_record_dir_button(self) -> None:
         if not hasattr(self, "_record_dir_btn"):
             return
-        name = self._record_dir.name or str(self._record_dir)
-        if len(name) > 10:
-            name = name[:9] + "…"
-        self._record_dir_btn.setText(f"目录：{name}")
+        self._record_dir_btn.setText("位置")
         self._record_dir_btn.setToolTip(
-            f"保存目录：{self._record_dir}\n点击更换")
+            f"保存位置：{self._record_dir}\n点击更换")
 
     def _choose_record_dir(self) -> None:
         chosen = QFileDialog.getExistingDirectory(
